@@ -1,0 +1,97 @@
+# Apps Script — Ingestão do Swipe File
+
+Este script roda dentro da sua conta Google, vigia a pasta `Swipe File/Inbox`
+a cada 30 minutos, manda cada vídeo/imagem para o Gemini (transcrição +
+classificação) e grava o resultado no Supabase.
+
+> Pré-requisito: a migration do Supabase já aplicada
+> (`supabase/migrations/001_init.sql`) — veja o README na raiz do repositório.
+
+## 1. Criar as pastas no Drive
+
+No Google Drive, crie esta estrutura (os nomes das subpastas importam para a
+sua organização; os IDs é que vão na configuração):
+
+```
+Swipe File/
+├── Inbox/          ← você solta os arquivos aqui
+├── Processados/    ← o script move para cá (subpastas YYYY-MM automáticas)
+└── Falhas/         ← arquivos que deram problema
+```
+
+Para pegar o **ID de cada pasta**: abra a pasta no navegador e copie o trecho
+final da URL. Em `https://drive.google.com/drive/folders/1AbC...XyZ`, o ID é
+`1AbC...XyZ`. Você vai precisar dos IDs de `Inbox`, `Processados` e `Falhas`.
+
+## 2. Criar o projeto do Apps Script
+
+1. Acesse [script.google.com](https://script.google.com) e clique em
+   **Novo projeto**.
+2. Dê um nome ao projeto (ex.: "Swipe File Ingestão").
+3. Apague o conteúdo do arquivo `Código.gs` que vem por padrão e cole o
+   conteúdo completo de [`Code.gs`](./Code.gs).
+4. Salve (Ctrl+S).
+
+## 3. Configurar as Script Properties
+
+No editor do Apps Script: **Configurações do projeto** (ícone de engrenagem)
+→ seção **Propriedades do script** → **Adicionar propriedade do script**.
+Crie as 6 propriedades abaixo:
+
+| Propriedade | Valor | Onde obter |
+|---|---|---|
+| `GEMINI_API_KEY` | chave da API Gemini | [Google AI Studio](https://aistudio.google.com/) → **Get API key** → criar chave (o free tier basta) |
+| `SUPABASE_URL` | ex.: `https://xxxx.supabase.co` | Dashboard do Supabase → **Project Settings → API → Project URL** |
+| `SUPABASE_SERVICE_KEY` | service_role key | Dashboard do Supabase → **Project Settings → API → Project API keys → `service_role`** (⚠️ é a secreta, não a `anon`; ela nunca vai no front-end) |
+| `FOLDER_INBOX_ID` | ID da pasta Inbox | URL da pasta no Drive (passo 1) |
+| `FOLDER_PROCESSADOS_ID` | ID da pasta Processados | URL da pasta no Drive |
+| `FOLDER_FALHAS_ID` | ID da pasta Falhas | URL da pasta no Drive |
+
+Nenhuma chave fica no código — tudo vem dessas propriedades.
+
+## 4. Autorizar os escopos
+
+1. No editor, selecione a função `processInbox` no menu suspenso da barra
+   superior e clique em **Executar**.
+2. O Google vai pedir autorização (Drive + requisições externas). Aceite.
+   Se aparecer "app não verificado", clique em **Avançado → Acessar (não
+   seguro)** — o app é seu, rodando na sua conta.
+3. A primeira execução pode terminar sem processar nada se o Inbox estiver
+   vazio — o objetivo aqui é só conceder as permissões.
+
+## 5. Instalar o trigger de 30 minutos
+
+1. Selecione a função `setupTrigger` no menu suspenso e clique em
+   **Executar** (uma única vez).
+2. Confira em **Acionadores** (ícone de relógio na barra lateral): deve
+   existir um acionador de `processInbox` baseado em tempo, a cada 30 minutos.
+
+Rodar `setupTrigger()` de novo não duplica: ele remove o acionador antigo
+antes de criar o novo.
+
+## 6. Testar manualmente
+
+1. Solte um vídeo curto (ou uma imagem) na pasta `Swipe File/Inbox`.
+   Dica: use a convenção de nome `ipa - hook forte de pergunta.mp4` para já
+   preencher funil e anotação.
+2. No editor, selecione `processInbox` e clique em **Executar**.
+3. Acompanhe em **Execuções** (barra lateral) — os logs mostram cada etapa.
+4. Verifique:
+   - o arquivo saiu do Inbox e está em `Processados/YYYY-MM`;
+   - no Supabase (**Table Editor → ads**) existe uma linha nova com
+     `processing_status = 'ok'`, transcrição e classificação preenchidas.
+
+## Comportamentos importantes
+
+- **Só vídeo e imagem** (por MIME type) são processados; outros arquivos são
+  ignorados e permanecem no Inbox.
+- **Arquivos > 50 MB** não são enviados ao Gemini: vão para `Falhas` com
+  `processing_status = 'too_large'`. Comprima e solte de novo no Inbox.
+- **Falha do Gemini** (após 1 retry automático): o arquivo vai para `Falhas`
+  com `processing_status = 'gemini_error'`. Para reprocessar, arraste-o de
+  volta para o Inbox.
+- **Idempotência**: antes de inserir, o script consulta o Supabase pelo
+  `drive_file_id`; a unique constraint no banco é a segunda barreira. Rodar
+  duas vezes não duplica registros.
+- **Logs**: tudo via `Logger`/`console`, visível em **Execuções** e no
+  Cloud Logging (Stackdriver).

@@ -1,0 +1,545 @@
+/**
+ * ============================================================================
+ * Swipe File Visual de Anúncios — Ingestão via Google Apps Script
+ * ============================================================================
+ *
+ * Fluxo (executado a cada 30 min pelo trigger):
+ *   1. Lista os arquivos da pasta Inbox (só vídeo/imagem por MIME type).
+ *   2. Arquivo > 50 MB → move para Falhas + registra processing_status='too_large'.
+ *   3. Demais: upload para a Gemini File API (resumable), poll até ACTIVE,
+ *      chamada ao modelo flash com prompt de transcrição + classificação.
+ *   4. Parsing defensivo do JSON (1 retry). Falhou de novo →
+ *      processing_status='gemini_error' + move para Falhas.
+ *   5. Valida enums, INSERT no Supabase (REST, service_role key),
+ *      move o arquivo para Processados/YYYY-MM.
+ *
+ * Configuração — Script Properties (Configurações do projeto → Propriedades):
+ *   GEMINI_API_KEY        chave da API Gemini (Google AI Studio)
+ *   SUPABASE_URL          ex.: https://xxxx.supabase.co (sem barra no final)
+ *   SUPABASE_SERVICE_KEY  service_role key do Supabase (NUNCA a anon key aqui)
+ *   FOLDER_INBOX_ID       ID da pasta "Swipe File/Inbox"
+ *   FOLDER_PROCESSADOS_ID ID da pasta "Swipe File/Processados"
+ *   FOLDER_FALHAS_ID      ID da pasta "Swipe File/Falhas"
+ *
+ * Nenhuma chave fica no código. Logs via Logger/console (visíveis em
+ * "Execuções" e no Cloud Logging/Stackdriver).
+ * ============================================================================
+ */
+
+// ---------------------------------------------------------------------------
+// Constantes
+// ---------------------------------------------------------------------------
+
+var GEMINI_MODEL = 'gemini-flash-latest'; // alias sempre apontando para o flash atual
+var GEMINI_BASE = 'https://generativelanguage.googleapis.com';
+var MAX_FILE_BYTES = 50 * 1024 * 1024; // 50 MB (limite também do UrlFetchApp)
+var TIME_BUDGET_MS = 5 * 60 * 1000;    // para o script antes do limite de execução;
+                                       // o que sobrar fica para a próxima rodada
+
+// Valores válidos dos enums do banco (validação antes do INSERT).
+var ENUMS = {
+  nivel_consciencia: ['unaware', 'problem_aware', 'solution_aware', 'product_aware', 'most_aware'],
+  tipo_hook: ['pergunta', 'afirmacao_polemica', 'historia', 'dado', 'pattern_interrupt', 'outro'],
+  estrutura: ['pas', 'aida', 'depoimento', 'demonstracao', 'lista', 'outro'],
+  formato: ['talking_head', 'ugc', 'motion', 'estatico', 'screencast', 'outro'],
+  plataforma_origem: ['instagram', 'facebook', 'tiktok', 'youtube', 'outro'],
+  funil: ['ipa', 'cpa', 'mvc', 'mfo', 'referencia_geral']
+};
+
+// ---------------------------------------------------------------------------
+// Prompt de transcrição + classificação (embutido, em pt-BR)
+// ---------------------------------------------------------------------------
+
+var PROMPT_CLASSIFICACAO = [
+  'Você é um analista de anúncios de resposta direta. Analise o arquivo anexado',
+  '(vídeo ou imagem de um anúncio) e devolva EXCLUSIVAMENTE um JSON válido,',
+  'sem markdown, sem cercas de código, sem texto antes ou depois.',
+  '',
+  'REGRAS GERAIS:',
+  '- Transcreva o áudio INTEGRALMENTE no idioma original (pt-BR esperado).',
+  '  NÃO traduza, NÃO resuma, NÃO corrija a fala.',
+  '- Se o arquivo for uma IMAGEM: "transcricao" recebe todo o texto visível',
+  '  (OCR completo) e "hook_3s" recebe a headline principal da peça.',
+  '- "hook_3s": transcrição exata do que é dito nos 3 primeiros segundos do',
+  '  vídeo. Se não houver fala nesses 3 segundos, descreva o que aparece na',
+  '  tela entre colchetes, ex.: "[close no rosto, texto na tela: PARE DE...]".',
+  '- Classificação DESCRITIVA apenas: NÃO infira métricas de performance,',
+  '  NÃO julgue se o anúncio é bom ou ruim.',
+  '- Para os campos de enumeração, use ESTRITAMENTE um dos valores listados.',
+  '  Se não encaixar, use "outro". NUNCA invente um valor novo.',
+  '',
+  'NÍVEL DE CONSCIÊNCIA (Eugene Schwartz) — escolha um:',
+  '- "unaware": o público nem sabe que tem o problema; o anúncio precisa',
+  '  despertar a dor ou usar identificação/história antes de falar de solução.',
+  '- "problem_aware": sente o problema mas não conhece soluções; o anúncio',
+  '  agita a dor e apresenta que existe saída.',
+  '- "solution_aware": conhece os tipos de solução, mas não o produto',
+  '  específico; o anúncio diferencia o mecanismo/abordagem.',
+  '- "product_aware": já conhece o produto mas não está convencido; o anúncio',
+  '  traz prova, comparação, oferta, quebra de objeção.',
+  '- "most_aware": já conhece e confia; o anúncio é oferta direta, preço,',
+  '  bônus, urgência.',
+  '',
+  'SOFISTICAÇÃO DE MERCADO (Eugene Schwartz) — inteiro de 1 a 5:',
+  '- 1: mercado novo; promessa direta e simples já funciona.',
+  '- 2: concorrência copiou; promessa ampliada/mais forte que a dos outros.',
+  '- 3: promessas gastas; entra o MECANISMO (o "como" único da solução).',
+  '- 4: mecanismos concorrentes; mecanismo ampliado/melhorado ("2ª geração").',
+  '- 5: mercado exausto; identificação, experiência e conexão com o público',
+  '  no lugar de promessa.',
+  '',
+  'TIPO DE HOOK — escolha um: "pergunta", "afirmacao_polemica", "historia",',
+  '"dado", "pattern_interrupt", "outro".',
+  '',
+  'ESTRUTURA — escolha um: "pas" (problema-agitação-solução), "aida",',
+  '"depoimento", "demonstracao", "lista", "outro".',
+  '',
+  'FORMATO — escolha um: "talking_head", "ugc", "motion", "estatico",',
+  '"screencast", "outro".',
+  '',
+  'PLATAFORMA DE ORIGEM — se identificável por marcas visuais (UI, marca',
+  'd\'água, proporção típica): "instagram", "facebook", "tiktok", "youtube",',
+  '"outro". Se não der para saber, use null.',
+  '',
+  'FORMATO DA RESPOSTA — JSON com exatamente estas chaves:',
+  '{',
+  '  "transcricao": string,            // áudio integral; imagem = OCR completo',
+  '  "hook_3s": string,                // 3 primeiros segundos; imagem = headline',
+  '  "nivel_consciencia": string,      // um dos 5 valores acima',
+  '  "sofisticacao_mercado": number,   // inteiro 1-5',
+  '  "tipo_hook": string,',
+  '  "estrutura": string,',
+  '  "formato": string,',
+  '  "mecanismo_promessa": string,     // promessa central e mecanismo, 1-2 frases',
+  '  "duracao_segundos": number,       // duração do vídeo; imagem = null',
+  '  "tem_legenda_queimada": boolean,  // legendas gravadas no vídeo; imagem = false',
+  '  "resumo_visual": string,          // descrição objetiva do que aparece na tela',
+  '  "plataforma_origem": string|null',
+  '}'
+].join('\n');
+
+// ---------------------------------------------------------------------------
+// Configuração
+// ---------------------------------------------------------------------------
+
+function getConfig_() {
+  var props = PropertiesService.getScriptProperties();
+  var keys = [
+    'GEMINI_API_KEY', 'SUPABASE_URL', 'SUPABASE_SERVICE_KEY',
+    'FOLDER_INBOX_ID', 'FOLDER_PROCESSADOS_ID', 'FOLDER_FALHAS_ID'
+  ];
+  var cfg = {};
+  var faltando = [];
+  keys.forEach(function (k) {
+    var v = props.getProperty(k);
+    if (!v) faltando.push(k);
+    cfg[k] = v;
+  });
+  if (faltando.length) {
+    throw new Error('Script Properties faltando: ' + faltando.join(', ') +
+      '. Configure em Configurações do projeto → Propriedades do script.');
+  }
+  cfg.SUPABASE_URL = cfg.SUPABASE_URL.replace(/\/+$/, '');
+  return cfg;
+}
+
+/**
+ * Rode UMA VEZ manualmente para instalar o trigger de 30 em 30 minutos.
+ * (Remove triggers antigos do processInbox antes, para não duplicar.)
+ */
+function setupTrigger() {
+  ScriptApp.getProjectTriggers().forEach(function (t) {
+    if (t.getHandlerFunction() === 'processInbox') {
+      ScriptApp.deleteTrigger(t);
+    }
+  });
+  ScriptApp.newTrigger('processInbox')
+    .timeBased()
+    .everyMinutes(30)
+    .create();
+  Logger.log('Trigger instalado: processInbox a cada 30 minutos.');
+}
+
+// ---------------------------------------------------------------------------
+// Fluxo principal
+// ---------------------------------------------------------------------------
+
+/**
+ * Processa a pasta Inbox. É a função chamada pelo trigger — e também a que
+ * você roda manualmente para testar.
+ */
+function processInbox() {
+  var inicio = Date.now();
+  var cfg = getConfig_();
+  var inbox = DriveApp.getFolderById(cfg.FOLDER_INBOX_ID);
+  var files = inbox.getFiles();
+  var processados = 0;
+
+  while (files.hasNext()) {
+    if (Date.now() - inicio > TIME_BUDGET_MS) {
+      Logger.log('Tempo de execução perto do limite; o restante fica para a próxima rodada.');
+      break;
+    }
+
+    var file = files.next();
+    var mime = file.getMimeType() || '';
+    var mediaType = mime.indexOf('video/') === 0 ? 'video'
+      : mime.indexOf('image/') === 0 ? 'image'
+        : null;
+
+    if (!mediaType) {
+      Logger.log('Ignorando (MIME não suportado: %s): %s', mime, file.getName());
+      continue;
+    }
+
+    try {
+      processarArquivo_(cfg, file, mediaType, mime);
+      processados++;
+    } catch (e) {
+      // Erro inesperado: loga e deixa o arquivo no Inbox para a próxima rodada.
+      console.error('Erro inesperado com "' + file.getName() + '": ' + e.message);
+    }
+  }
+
+  Logger.log('Rodada concluída. Arquivos processados: %s', String(processados));
+}
+
+function processarArquivo_(cfg, file, mediaType, mime) {
+  var fileId = file.getId();
+  var fileName = file.getName();
+  Logger.log('Processando: %s (%s)', fileName, mime);
+
+  // Idempotência (1ª barreira): já existe registro para este drive_file_id?
+  if (existeNoSupabase_(cfg, fileId)) {
+    Logger.log('Já registrado no Supabase, só movendo para Processados: %s', fileName);
+    moverParaProcessados_(cfg, file);
+    return;
+  }
+
+  var convencao = parseNomeArquivo_(fileName);
+
+  // Arquivo grande demais: registra e move para Falhas.
+  if (file.getSize() > MAX_FILE_BYTES) {
+    Logger.log('Arquivo > 50 MB (%s bytes), movendo para Falhas: %s', String(file.getSize()), fileName);
+    inserirNoSupabase_(cfg, montarRegistroBase_(file, mediaType, 'too_large', convencao));
+    moverPara_(file, cfg.FOLDER_FALHAS_ID);
+    return;
+  }
+
+  // Upload para a Gemini File API + classificação (com 1 retry no parse).
+  var classificacao = null;
+  try {
+    var geminiFile = uploadParaGemini_(cfg, file, mime);
+    classificacao = classificarComRetry_(cfg, geminiFile);
+  } catch (e) {
+    console.error('Falha no Gemini para "' + fileName + '": ' + e.message);
+  }
+
+  if (!classificacao) {
+    inserirNoSupabase_(cfg, montarRegistroBase_(file, mediaType, 'gemini_error', convencao));
+    moverPara_(file, cfg.FOLDER_FALHAS_ID);
+    return;
+  }
+
+  var registro = montarRegistroBase_(file, mediaType, 'ok', convencao);
+  aplicarClassificacao_(registro, classificacao, mediaType);
+  inserirNoSupabase_(cfg, registro);
+  moverParaProcessados_(cfg, file);
+  Logger.log('OK: %s', fileName);
+}
+
+// ---------------------------------------------------------------------------
+// Convenção opcional de nome: "funil - anotação livre.mp4"
+// ---------------------------------------------------------------------------
+
+/**
+ * Se o nome seguir "funil - anotação livre.ext" (prefixo ipa/cpa/mvc/mfo/
+ * referencia_geral, case-insensitive, separador " - "), preenche funil e
+ * por_que_salvei. Caso contrário, retorna campos nulos.
+ */
+function parseNomeArquivo_(fileName) {
+  var semExtensao = fileName.replace(/\.[^.]+$/, '');
+  var m = semExtensao.match(/^(ipa|cpa|mvc|mfo|referencia_geral)\s+-\s+(.+)$/i);
+  if (!m) return { funil: null, por_que_salvei: null };
+  return {
+    funil: m[1].toLowerCase(),
+    por_que_salvei: m[2].trim() || null
+  };
+}
+
+// ---------------------------------------------------------------------------
+// Montagem e validação do registro
+// ---------------------------------------------------------------------------
+
+function montarRegistroBase_(file, mediaType, status, convencao) {
+  return {
+    drive_file_id: file.getId(),
+    drive_folder: nomePastaPai_(file),
+    file_name: file.getName(),
+    media_type: mediaType,
+    processing_status: status,
+    funil: convencao.funil,
+    por_que_salvei: convencao.por_que_salvei,
+    origem: 'externo'
+  };
+}
+
+function nomePastaPai_(file) {
+  var parents = file.getParents();
+  return parents.hasNext() ? parents.next().getName() : null;
+}
+
+/**
+ * Copia os campos classificados pelo Gemini para o registro, validando os
+ * enums. Valor fora do enum → 'outro' (quando o enum tem 'outro') ou null,
+ * sempre com Logger.log do descarte.
+ */
+function aplicarClassificacao_(registro, c, mediaType) {
+  registro.transcricao = normalizarTexto_(c.transcricao);
+  registro.hook_3s = normalizarTexto_(c.hook_3s);
+  registro.mecanismo_promessa = normalizarTexto_(c.mecanismo_promessa);
+  registro.resumo_visual = normalizarTexto_(c.resumo_visual);
+
+  registro.nivel_consciencia = validarEnum_('nivel_consciencia', c.nivel_consciencia, null);
+  registro.tipo_hook = validarEnum_('tipo_hook', c.tipo_hook, 'outro');
+  registro.estrutura = validarEnum_('estrutura', c.estrutura, 'outro');
+  registro.formato = validarEnum_('formato', c.formato, 'outro');
+  registro.plataforma_origem = c.plataforma_origem == null
+    ? null
+    : validarEnum_('plataforma_origem', c.plataforma_origem, 'outro');
+
+  var sof = parseInt(c.sofisticacao_mercado, 10);
+  if (isNaN(sof) || sof < 1 || sof > 5) {
+    if (c.sofisticacao_mercado != null) {
+      Logger.log('sofisticacao_mercado fora de 1-5 (%s), descartando.', String(c.sofisticacao_mercado));
+    }
+    registro.sofisticacao_mercado = null;
+  } else {
+    registro.sofisticacao_mercado = sof;
+  }
+
+  var dur = parseInt(c.duracao_segundos, 10);
+  registro.duracao_segundos = (mediaType === 'image' || isNaN(dur) || dur < 0) ? null : dur;
+  registro.tem_legenda_queimada = mediaType === 'image' ? false : c.tem_legenda_queimada === true;
+}
+
+function validarEnum_(campo, valor, fallback) {
+  if (valor == null || valor === '') return null; // campo ausente fica null
+  var v = String(valor).trim().toLowerCase();
+  if (ENUMS[campo].indexOf(v) !== -1) return v;
+  Logger.log('Valor fora do enum em %s: "%s" → usando %s', campo, String(valor), String(fallback));
+  return fallback;
+}
+
+function normalizarTexto_(v) {
+  if (v == null) return null;
+  var s = String(v).trim();
+  return s === '' ? null : s;
+}
+
+// ---------------------------------------------------------------------------
+// Gemini — File API (upload resumable) + generateContent
+// ---------------------------------------------------------------------------
+
+/**
+ * Sobe o arquivo para a Gemini File API (protocolo resumable) e espera o
+ * estado ACTIVE. Retorna { uri, mimeType }.
+ */
+function uploadParaGemini_(cfg, file, mime) {
+  var bytes = file.getBlob().getBytes();
+
+  // Passo 1: iniciar a sessão resumable.
+  // A chave vai no header x-goog-api-key (nunca na URL): erros do UrlFetchApp
+  // embutem a URL completa na mensagem, o que vazaria a chave nos logs.
+  var start = UrlFetchApp.fetch(GEMINI_BASE + '/upload/v1beta/files', {
+    method: 'post',
+    contentType: 'application/json',
+    headers: {
+      'x-goog-api-key': cfg.GEMINI_API_KEY,
+      'X-Goog-Upload-Protocol': 'resumable',
+      'X-Goog-Upload-Command': 'start',
+      'X-Goog-Upload-Header-Content-Length': String(bytes.length),
+      'X-Goog-Upload-Header-Content-Type': mime
+    },
+    payload: JSON.stringify({ file: { display_name: file.getName() } }),
+    muteHttpExceptions: true
+  });
+  if (start.getResponseCode() >= 300) {
+    throw new Error('Gemini upload start falhou (' + start.getResponseCode() + '): ' + start.getContentText());
+  }
+  var headers = start.getAllHeaders();
+  var uploadUrl = headers['X-Goog-Upload-URL'] || headers['x-goog-upload-url'];
+  if (!uploadUrl) throw new Error('Gemini não retornou X-Goog-Upload-URL.');
+
+  // Passo 2: enviar os bytes e finalizar.
+  var up = UrlFetchApp.fetch(uploadUrl, {
+    method: 'post',
+    contentType: mime,
+    headers: {
+      'x-goog-api-key': cfg.GEMINI_API_KEY,
+      'X-Goog-Upload-Command': 'upload, finalize',
+      'X-Goog-Upload-Offset': '0'
+    },
+    payload: bytes,
+    muteHttpExceptions: true
+  });
+  if (up.getResponseCode() >= 300) {
+    throw new Error('Gemini upload falhou (' + up.getResponseCode() + '): ' + up.getContentText());
+  }
+  var info = JSON.parse(up.getContentText()).file;
+
+  // Passo 3: poll até ACTIVE (vídeos passam por PROCESSING).
+  var tentativas = 0;
+  while (info.state === 'PROCESSING' && tentativas < 60) {
+    Utilities.sleep(5000);
+    tentativas++;
+    var res = UrlFetchApp.fetch(GEMINI_BASE + '/v1beta/' + info.name, {
+      headers: { 'x-goog-api-key': cfg.GEMINI_API_KEY },
+      muteHttpExceptions: true
+    });
+    if (res.getResponseCode() >= 300) {
+      throw new Error('Gemini poll falhou (' + res.getResponseCode() + '): ' + res.getContentText());
+    }
+    info = JSON.parse(res.getContentText());
+  }
+  if (info.state !== 'ACTIVE') {
+    throw new Error('Arquivo no Gemini não ficou ACTIVE (estado: ' + info.state + ').');
+  }
+  return { uri: info.uri, mimeType: info.mimeType || mime };
+}
+
+/**
+ * Chama o modelo e faz parsing defensivo do JSON. Se a 1ª tentativa falhar
+ * (rede, resposta vazia ou JSON inválido), tenta 1 vez de novo.
+ * Retorna o objeto classificado, ou null se as duas tentativas falharem.
+ */
+function classificarComRetry_(cfg, geminiFile) {
+  for (var tentativa = 1; tentativa <= 2; tentativa++) {
+    try {
+      return chamarGemini_(cfg, geminiFile);
+    } catch (e) {
+      Logger.log('Tentativa %s de classificação falhou: %s', String(tentativa), e.message);
+      if (tentativa === 1) Utilities.sleep(3000);
+    }
+  }
+  return null;
+}
+
+function chamarGemini_(cfg, geminiFile) {
+  var res = UrlFetchApp.fetch(
+    GEMINI_BASE + '/v1beta/models/' + GEMINI_MODEL + ':generateContent', {
+      method: 'post',
+      contentType: 'application/json',
+      headers: { 'x-goog-api-key': cfg.GEMINI_API_KEY },
+      payload: JSON.stringify({
+        contents: [{
+          parts: [
+            { file_data: { file_uri: geminiFile.uri, mime_type: geminiFile.mimeType } },
+            { text: PROMPT_CLASSIFICACAO }
+          ]
+        }],
+        generationConfig: {
+          responseMimeType: 'application/json',
+          temperature: 0.2
+        }
+      }),
+      muteHttpExceptions: true
+    });
+
+  if (res.getResponseCode() >= 300) {
+    throw new Error('generateContent falhou (' + res.getResponseCode() + '): ' + res.getContentText().slice(0, 500));
+  }
+
+  var body = JSON.parse(res.getContentText());
+  var texto = body && body.candidates && body.candidates[0] &&
+    body.candidates[0].content && body.candidates[0].content.parts &&
+    body.candidates[0].content.parts[0] && body.candidates[0].content.parts[0].text;
+  if (!texto) throw new Error('Resposta do Gemini sem texto utilizável.');
+
+  return parseJsonDefensivo_(texto);
+}
+
+/**
+ * Parsing defensivo: remove cercas de markdown se existirem e recorta do
+ * primeiro "{" ao último "}" antes do JSON.parse.
+ */
+function parseJsonDefensivo_(texto) {
+  var t = String(texto).trim()
+    .replace(/^```(?:json)?\s*/i, '')
+    .replace(/\s*```$/, '');
+  var ini = t.indexOf('{');
+  var fim = t.lastIndexOf('}');
+  if (ini === -1 || fim === -1 || fim <= ini) {
+    throw new Error('Resposta não contém um objeto JSON.');
+  }
+  var obj = JSON.parse(t.slice(ini, fim + 1));
+  if (typeof obj !== 'object' || obj === null) {
+    throw new Error('JSON parseado não é um objeto.');
+  }
+  return obj;
+}
+
+// ---------------------------------------------------------------------------
+// Supabase REST (service_role — bypassa RLS)
+// ---------------------------------------------------------------------------
+
+function supabaseHeaders_(cfg) {
+  return {
+    apikey: cfg.SUPABASE_SERVICE_KEY,
+    Authorization: 'Bearer ' + cfg.SUPABASE_SERVICE_KEY
+  };
+}
+
+/** Idempotência, 1ª barreira: GET por drive_file_id. */
+function existeNoSupabase_(cfg, driveFileId) {
+  var res = UrlFetchApp.fetch(
+    cfg.SUPABASE_URL + '/rest/v1/ads?select=id&drive_file_id=eq.' + encodeURIComponent(driveFileId), {
+      headers: supabaseHeaders_(cfg),
+      muteHttpExceptions: true
+    });
+  if (res.getResponseCode() >= 300) {
+    throw new Error('Supabase GET falhou (' + res.getResponseCode() + '): ' + res.getContentText());
+  }
+  return JSON.parse(res.getContentText()).length > 0;
+}
+
+/**
+ * INSERT via REST. A unique constraint em drive_file_id é a 2ª barreira de
+ * idempotência: um 409 aqui é tratado como "já existe" e não como erro.
+ */
+function inserirNoSupabase_(cfg, registro) {
+  var headers = supabaseHeaders_(cfg);
+  headers.Prefer = 'return=minimal';
+  var res = UrlFetchApp.fetch(cfg.SUPABASE_URL + '/rest/v1/ads', {
+    method: 'post',
+    contentType: 'application/json',
+    headers: headers,
+    payload: JSON.stringify(registro),
+    muteHttpExceptions: true
+  });
+  var code = res.getResponseCode();
+  if (code === 409) {
+    Logger.log('Registro já existia (unique em drive_file_id): %s', registro.file_name);
+    return;
+  }
+  if (code >= 300) {
+    throw new Error('Supabase INSERT falhou (' + code + '): ' + res.getContentText());
+  }
+}
+
+// ---------------------------------------------------------------------------
+// Movimentação de arquivos no Drive
+// ---------------------------------------------------------------------------
+
+function moverPara_(file, folderId) {
+  file.moveTo(DriveApp.getFolderById(folderId));
+}
+
+/** Move para Processados/YYYY-MM, criando a subpasta do mês se preciso. */
+function moverParaProcessados_(cfg, file) {
+  var processados = DriveApp.getFolderById(cfg.FOLDER_PROCESSADOS_ID);
+  var nomeMes = Utilities.formatDate(new Date(), Session.getScriptTimeZone(), 'yyyy-MM');
+  var subpastas = processados.getFoldersByName(nomeMes);
+  var destino = subpastas.hasNext() ? subpastas.next() : processados.createFolder(nomeMes);
+  file.moveTo(destino);
+}

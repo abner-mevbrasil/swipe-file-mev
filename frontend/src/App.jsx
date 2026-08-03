@@ -1,0 +1,55 @@
+import { useEffect, useState } from 'react';
+import { supabase } from './lib/supabase';
+import Login from './components/Login';
+import Galeria from './components/Galeria';
+import Pendencias from './components/Pendencias';
+
+export default function App() {
+  const [sessao, setSessao] = useState(undefined); // undefined = ainda checando
+  const [aba, setAba] = useState('galeria');
+
+  useEffect(() => {
+    supabase.auth.getSession().then(({ data }) => setSessao(data.session));
+    const { data: sub } = supabase.auth.onAuthStateChange((_evento, sessaoNova) => {
+      setSessao(sessaoNova);
+    });
+    return () => sub.subscription.unsubscribe();
+  }, []);
+
+  if (sessao === undefined) {
+    return <p className="estado-vazio">Carregando…</p>;
+  }
+  if (!sessao) {
+    return <Login />;
+  }
+
+  return (
+    <div className="app">
+      <header className="topo">
+        <h1>Swipe File — MEV</h1>
+        <nav className="abas">
+          <button
+            type="button"
+            className={aba === 'galeria' ? 'aba ativa' : 'aba'}
+            onClick={() => setAba('galeria')}
+          >
+            Galeria
+          </button>
+          <button
+            type="button"
+            className={aba === 'pendencias' ? 'aba ativa' : 'aba'}
+            onClick={() => setAba('pendencias')}
+          >
+            Pendências
+          </button>
+        </nav>
+        <button type="button" className="btn-mini" onClick={() => supabase.auth.signOut()}>
+          Sair
+        </button>
+      </header>
+      <main>
+        {aba === 'galeria' ? <Galeria /> : <Pendencias />}
+      </main>
+    </div>
+  );
+}
