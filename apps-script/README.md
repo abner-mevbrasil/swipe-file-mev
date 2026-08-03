@@ -4,8 +4,9 @@ Este script roda dentro da sua conta Google, vigia a pasta `Swipe File/Inbox`
 a cada 30 minutos, manda cada vídeo/imagem para o Gemini (transcrição +
 classificação) e grava o resultado no Supabase.
 
-> Pré-requisito: a migration do Supabase já aplicada
-> (`supabase/migrations/001_init.sql`) — veja o README na raiz do repositório.
+> Pré-requisito: as migrations do Supabase já aplicadas
+> (`supabase/migrations/001_init.sql` e `002_thumbnails.sql`) — veja o README
+> na raiz do repositório.
 
 ## 1. Criar as pastas no Drive
 
@@ -90,6 +91,31 @@ antes de criar o novo.
    - no Supabase (**Table Editor → ads**) existe uma linha nova com
      `processing_status = 'ok'`, transcrição e classificação preenchidas.
 
+## Backfill de miniaturas (`backfillThumbnails`)
+
+Na ingestão, o script grava em `thumb_base64` a miniatura do arquivo como
+data URI — é ela que a galeria do front-end exibe (a URL de thumbnail do
+Drive não funciona como `<img>` porque o navegador bloqueia cookies
+third-party). Registros gravados **antes** da migration
+`002_thumbnails.sql` ficaram sem essa coluna preenchida.
+
+Para preenchê-los:
+
+1. Aplique a migration `supabase/migrations/002_thumbnails.sql` no SQL Editor.
+2. No editor do Apps Script, selecione a função `backfillThumbnails` e clique
+   em **Executar** (uma única vez).
+
+Detalhes:
+
+- **Não chama o Gemini** — só lê o Supabase (linhas com `thumb_base64` null),
+  busca a miniatura de cada arquivo no Drive e atualiza a linha.
+- Respeita um orçamento de ~4,5 minutos por execução; se houver mais registros
+  do que dá para processar, os logs avisam e basta rodar de novo — ele
+  continua de onde parou.
+- Arquivo sem miniatura no Drive (ou miniatura grande demais) fica com
+  `thumb_base64` null e o front usa o fallback/placeholder — os logs mostram
+  quantos ficaram nessa situação.
+
 ## Comportamentos importantes
 
 - **Só vídeo e imagem** (por MIME type) são processados; outros arquivos são
@@ -105,6 +131,9 @@ antes de criar o novo.
   esgotada, encerra a rodada sem registrar nem mover nada — os arquivos ficam
   no Inbox e entram nas próximas rodadas do trigger (a cota se recompõe
   sozinha, por minuto ou no dia seguinte).
+- **Miniatura (`thumb_base64`)**: capturada do Drive na ingestão e gravada
+  como data URI. Qualquer falha na miniatura (Drive sem thumbnail, imagem
+  grande demais) grava null e **nunca** derruba o processamento do arquivo.
 - **Idempotência**: antes de gravar, o script consulta o Supabase pelo
   `drive_file_id`. Registro com `processing_status = 'ok'` → o arquivo só é
   movido para Processados, sem reprocessar. Registro de falha → reprocessa e

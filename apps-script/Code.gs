@@ -13,9 +13,16 @@
  *   5. Cota do Gemini esgotada (HTTP 429): espera 20 s e tenta 1 vez de novo.
  *      Se continuar esgotada, encerra a rodada SEM registrar nem mover nada —
  *      os arquivos ficam no Inbox e entram nas próximas rodadas do trigger.
- *   6. Valida enums, grava no Supabase (REST, service_role key) — INSERT para
+ *   6. Captura a miniatura do Drive como data URI (thumb_base64) — o front
+ *      não consegue carregar a URL de thumbnail do Drive como <img> porque o
+ *      navegador bloqueia cookies third-party. Falha na miniatura NUNCA
+ *      derruba o arquivo: grava null e segue.
+ *   7. Valida enums, grava no Supabase (REST, service_role key) — INSERT para
  *      arquivo novo, UPDATE quando já existe registro de falha (reprocesso) —
  *      e move o arquivo para Processados/YYYY-MM.
+ *
+ * Registros anteriores à coluna thumb_base64: rode backfillThumbnails()
+ * manualmente UMA vez (veja o README).
  *
  * Configuração — Script Properties (Configurações do projeto → Propriedades):
  *   GEMINI_API_KEY        chave da API Gemini (Google AI Studio)
@@ -44,6 +51,8 @@ var TIME_BUDGET_MS = 5 * 60 * 1000;    // para o script antes do limite de execu
                                        // o que sobrar fica para a próxima rodada
 var ESPERA_COTA_MS = 20 * 1000;        // espera após um 429 de cota do Gemini antes
                                        // da única retentativa (a API pede ~15 s)
+var MAX_THUMB_BASE64_CHARS = 500 * 1000; // miniatura em base64 acima disso → grava null
+                                         // (evita inflar a linha e a resposta da API)
 
 // Valores válidos dos enums do banco (validação antes do INSERT).
 var ENUMS = {
@@ -333,10 +342,41 @@ function montarRegistroBase_(file, mediaType, status, convencao) {
     file_name: file.getName(),
     media_type: mediaType,
     processing_status: status,
+    // Miniatura autocontida (data URI): entra tanto no INSERT quanto no
+    // PATCH de reprocesso, pois atualizarNoSupabase_ não a exclui do payload.
+    thumb_base64: gerarThumbBase64_(file),
     funil: convencao.funil,
     por_que_salvei: convencao.por_que_salvei,
     origem: 'externo'
   };
+}
+
+/**
+ * Gera a miniatura do arquivo como data URI (base64), para a galeria não
+ * depender da URL de thumbnail do Drive (que o navegador bloqueia por ser
+ * requisição third-party sem cookies). Retorna null quando o Drive não tem
+ * miniatura ou quando ela fica grande demais. NUNCA lança erro: falha de
+ * miniatura não pode derrubar o processamento do arquivo.
+ */
+function gerarThumbBase64_(file) {
+  try {
+    var blob = file.getThumbnail();
+    if (!blob) {
+      Logger.log('Drive não gerou miniatura para: %s', file.getName());
+      return null;
+    }
+    var base64 = Utilities.base64Encode(blob.getBytes());
+    if (base64.length > MAX_THUMB_BASE64_CHARS) {
+      Logger.log('Miniatura grande demais (%s chars em base64), gravando null: %s',
+        String(base64.length), file.getName());
+      return null;
+    }
+    return 'data:' + blob.getContentType() + ';base64,' + base64;
+  } catch (e) {
+    Logger.log('Falha ao gerar miniatura de "%s" (seguindo com null): %s',
+      file.getName(), e.message);
+    return null;
+  }
 }
 
 function nomePastaPai_(file) {
@@ -636,6 +676,86 @@ function atualizarNoSupabase_(cfg, registro) {
     });
   if (res.getResponseCode() >= 300) {
     throw new Error('Supabase UPDATE falhou (' + res.getResponseCode() + '): ' + res.getContentText());
+  }
+}
+
+// ---------------------------------------------------------------------------
+// Backfill de miniaturas (rodar manualmente UMA vez após a migration 002)
+// ---------------------------------------------------------------------------
+
+var BACKFILL_TIME_BUDGET_MS = 4.5 * 60 * 1000; // margem antes do limite de execução
+
+/**
+ * Preenche thumb_base64 dos registros gravados ANTES da migration 002
+ * (supabase/migrations/002_thumbnails.sql). Rode manualmente no editor do
+ * Apps Script, uma única vez, depois de aplicar a migration.
+ *
+ * Não chama o Gemini em hipótese alguma: só lê o Supabase (linhas com
+ * thumb_base64 null), busca a miniatura de cada arquivo no Drive e faz o
+ * PATCH da linha. Respeita um orçamento de ~4,5 min; se não der tempo para
+ * tudo, rode de novo — ele continua de onde parou.
+ */
+function backfillThumbnails() {
+  var inicio = Date.now();
+  var cfg = getConfig_();
+
+  var res = UrlFetchApp.fetch(
+    cfg.SUPABASE_URL + '/rest/v1/ads' +
+    '?select=id,drive_file_id&thumb_base64=is.null&drive_file_id=not.is.null&limit=200', {
+      headers: supabaseHeaders_(cfg),
+      muteHttpExceptions: true
+    });
+  if (res.getResponseCode() >= 300) {
+    throw new Error('Supabase GET (backfill) falhou (' + res.getResponseCode() + '): ' + res.getContentText());
+  }
+  var linhas = JSON.parse(res.getContentText());
+  Logger.log('Backfill: %s registros sem thumb_base64.', String(linhas.length));
+
+  var atualizados = 0;
+  var semMiniatura = 0;
+  var i = 0;
+  for (; i < linhas.length; i++) {
+    if (Date.now() - inicio > BACKFILL_TIME_BUDGET_MS) {
+      Logger.log('Backfill: orçamento de tempo esgotado; rode backfillThumbnails() de novo para continuar.');
+      break;
+    }
+    var linha = linhas[i];
+    var thumb = null;
+    try {
+      thumb = gerarThumbBase64_(DriveApp.getFileById(linha.drive_file_id));
+    } catch (e) {
+      // Arquivo apagado/inacessível no Drive: loga e segue para o próximo.
+      Logger.log('Backfill: arquivo do Drive inacessível (%s): %s', linha.drive_file_id, e.message);
+    }
+    if (!thumb) {
+      semMiniatura++;
+      continue;
+    }
+    patchThumbBase64_(cfg, linha.id, thumb);
+    atualizados++;
+    Logger.log('Backfill %s/%s: miniatura gravada (id %s).',
+      String(i + 1), String(linhas.length), linha.id);
+  }
+
+  var restantes = (linhas.length - i) + semMiniatura;
+  Logger.log('Backfill concluído nesta rodada: %s atualizados, %s sem miniatura disponível, %s ainda com thumb_base64 null.',
+    String(atualizados), String(semMiniatura), String(restantes));
+}
+
+/** PATCH de thumb_base64 de uma linha (por id). */
+function patchThumbBase64_(cfg, id, thumb) {
+  var headers = supabaseHeaders_(cfg);
+  headers.Prefer = 'return=minimal';
+  var res = UrlFetchApp.fetch(
+    cfg.SUPABASE_URL + '/rest/v1/ads?id=eq.' + encodeURIComponent(id), {
+      method: 'patch',
+      contentType: 'application/json',
+      headers: headers,
+      payload: JSON.stringify({ thumb_base64: thumb }),
+      muteHttpExceptions: true
+    });
+  if (res.getResponseCode() >= 300) {
+    throw new Error('Supabase PATCH (backfill) falhou (' + res.getResponseCode() + '): ' + res.getContentText());
   }
 }
 
