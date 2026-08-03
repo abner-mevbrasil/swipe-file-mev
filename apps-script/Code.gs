@@ -349,10 +349,13 @@ function uploadParaGemini_(cfg, file, mime) {
   var bytes = file.getBlob().getBytes();
 
   // Passo 1: iniciar a sessão resumable.
-  var start = UrlFetchApp.fetch(GEMINI_BASE + '/upload/v1beta/files?key=' + cfg.GEMINI_API_KEY, {
+  // A chave vai no header x-goog-api-key (nunca na URL): erros do UrlFetchApp
+  // embutem a URL completa na mensagem, o que vazaria a chave nos logs.
+  var start = UrlFetchApp.fetch(GEMINI_BASE + '/upload/v1beta/files', {
     method: 'post',
     contentType: 'application/json',
     headers: {
+      'x-goog-api-key': cfg.GEMINI_API_KEY,
       'X-Goog-Upload-Protocol': 'resumable',
       'X-Goog-Upload-Command': 'start',
       'X-Goog-Upload-Header-Content-Length': String(bytes.length),
@@ -373,6 +376,7 @@ function uploadParaGemini_(cfg, file, mime) {
     method: 'post',
     contentType: mime,
     headers: {
+      'x-goog-api-key': cfg.GEMINI_API_KEY,
       'X-Goog-Upload-Command': 'upload, finalize',
       'X-Goog-Upload-Offset': '0'
     },
@@ -389,7 +393,8 @@ function uploadParaGemini_(cfg, file, mime) {
   while (info.state === 'PROCESSING' && tentativas < 60) {
     Utilities.sleep(5000);
     tentativas++;
-    var res = UrlFetchApp.fetch(GEMINI_BASE + '/v1beta/' + info.name + '?key=' + cfg.GEMINI_API_KEY, {
+    var res = UrlFetchApp.fetch(GEMINI_BASE + '/v1beta/' + info.name, {
+      headers: { 'x-goog-api-key': cfg.GEMINI_API_KEY },
       muteHttpExceptions: true
     });
     if (res.getResponseCode() >= 300) {
@@ -422,9 +427,10 @@ function classificarComRetry_(cfg, geminiFile) {
 
 function chamarGemini_(cfg, geminiFile) {
   var res = UrlFetchApp.fetch(
-    GEMINI_BASE + '/v1beta/models/' + GEMINI_MODEL + ':generateContent?key=' + cfg.GEMINI_API_KEY, {
+    GEMINI_BASE + '/v1beta/models/' + GEMINI_MODEL + ':generateContent', {
       method: 'post',
       contentType: 'application/json',
+      headers: { 'x-goog-api-key': cfg.GEMINI_API_KEY },
       payload: JSON.stringify({
         contents: [{
           parts: [
