@@ -11,8 +11,9 @@
 --      "Add user" (e-mail + senha). É com ele que se faz login no front.
 --
 -- Sobre segurança:
---   - RLS está habilitado: apenas o role `authenticated` (usuário logado no
---     front) pode ler/escrever.
+--   - RLS está habilitado: as policies exigem usuário autenticado E que o
+--     e-mail do JWT seja o do dono (veja a seção "Row Level Security" abaixo
+--     e troque o e-mail antes de aplicar).
 --   - O Apps Script usa a service_role key, que faz bypass de RLS
 --     nativamente — não precisa de policy própria.
 -- ============================================================================
@@ -153,32 +154,41 @@ create index ads_status_performance_idx on public.ads (status_performance);
 -- ----------------------------------------------------------------------------
 -- Row Level Security
 -- ----------------------------------------------------------------------------
--- Apenas usuários autenticados (role `authenticated`) acessam a tabela.
+-- As policies exigem role `authenticated` E que o e-mail do JWT da sessão
+-- (claim `email`, via auth.jwt() ->> 'email') seja o do dono do sistema.
+-- Assim, mesmo que o signup público fique habilitado por engano, um usuário
+-- estranho autenticado não lê nem escreve nada.
 -- O role `anon` não tem policy nenhuma → sem sessão, nada é lido.
 -- O Apps Script usa a service_role key, que ignora RLS por padrão.
+--
+-- ============================================================================
+-- ATENÇÃO: troque abner@mevbrasil.com pelo e-mail do SEU usuário do Supabase
+-- Auth (o mesmo usado no login do front-end) antes de aplicar. O e-mail
+-- aparece nas 4 policies abaixo (cláusulas USING / WITH CHECK).
+-- ============================================================================
 
 alter table public.ads enable row level security;
 
-create policy "authenticated pode ler"
+create policy "dono pode ler"
   on public.ads for select
   to authenticated
-  using (true);
+  using ((auth.jwt() ->> 'email') = 'abner@mevbrasil.com');
 
-create policy "authenticated pode inserir"
+create policy "dono pode inserir"
   on public.ads for insert
   to authenticated
-  with check (true);
+  with check ((auth.jwt() ->> 'email') = 'abner@mevbrasil.com');
 
-create policy "authenticated pode atualizar"
+create policy "dono pode atualizar"
   on public.ads for update
   to authenticated
-  using (true)
-  with check (true);
+  using ((auth.jwt() ->> 'email') = 'abner@mevbrasil.com')
+  with check ((auth.jwt() ->> 'email') = 'abner@mevbrasil.com');
 
-create policy "authenticated pode deletar"
+create policy "dono pode deletar"
   on public.ads for delete
   to authenticated
-  using (true);
+  using ((auth.jwt() ->> 'email') = 'abner@mevbrasil.com');
 
 -- ============================================================================
 -- Lembrete final (não é SQL): desabilitar signup no dashboard

@@ -57,8 +57,10 @@ português.
 ### 1. Supabase (banco + auth)
 
 1. Crie um projeto free em [supabase.com](https://supabase.com).
-2. No **SQL Editor**, cole e execute o conteúdo de
-   [`supabase/migrations/001_init.sql`](supabase/migrations/001_init.sql).
+2. No **SQL Editor**, cole o conteúdo de
+   [`supabase/migrations/001_init.sql`](supabase/migrations/001_init.sql),
+   **troque o e-mail das policies de RLS pelo e-mail do seu usuário** (veja o
+   bloco "ATENÇÃO" no arquivo) e execute.
 3. **Desabilite o signup**: Authentication → Providers → Email → desmarque
    "Allow new users to sign up".
 4. **Crie o usuário único**: Authentication → Users → Add user

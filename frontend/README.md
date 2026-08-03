@@ -50,5 +50,6 @@ Nunca commite o `.env` (já está no `.gitignore`).
    - **Output directory:** `dist`
 3. Adicione as mesmas duas variáveis de ambiente e faça o deploy.
 
-A anon key pode aparecer no bundle do front sem problema: com RLS ativo e
-signup desabilitado, sem login não se lê nada.
+A anon key pode aparecer no bundle do front sem problema: com RLS ativo,
+as policies só liberam leitura/escrita para o usuário dono (checagem do
+e-mail do JWT) — sem login, ou logado com outro usuário, nada é lido.
