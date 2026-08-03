@@ -33,7 +33,22 @@ com o motivo (visível na aba **Pendências** do app):
 | Motivo | O que fazer |
 |---|---|
 | `too_large` (arquivo > 50 MB) | Comprima o vídeo (ex.: HandBrake, ou exportar em 720p) e solte o novo arquivo no **Inbox**. Apague o original de Falhas depois. |
-| `gemini_error` (falha na transcrição/classificação) | Normalmente é intermitente: arraste o arquivo de volta para o **Inbox** para reprocessar. O sistema é idempotente — não cria registro duplicado. |
+| `gemini_error` (falha na transcrição/classificação) | Normalmente é intermitente: arraste o arquivo de volta para o **Inbox** para reprocessar. O registro de falha existente é **atualizado** com a transcrição e a classificação (vira `ok`) — não é criada linha duplicada, e o motivo de falha some sozinho da fila de pendências. |
+
+## Cota do Gemini (free tier)
+
+O free tier do Gemini limita quantas requisições podem ser feitas por minuto
+e por dia. Ao processar um lote grande de uma vez (ex.: 20+ vídeos), é normal
+a cota estourar no meio da rodada.
+
+**O que acontece:** o script espera 20 segundos e tenta mais uma vez; se a
+cota continuar esgotada, ele encerra a rodada e **deixa os arquivos restantes
+no Inbox**, sem marcar nada como falha. Nas próximas rodadas do trigger
+(a cada 30 minutos) os arquivos entram sozinhos, conforme a cota se recompõe.
+
+**O que você precisa fazer:** nada. É transitório e se resolve sozinho — em
+lotes grandes, pode levar algumas horas (ou até o dia seguinte, no caso do
+limite diário) para a fila esvaziar.
 
 ## Rotina de revisão (fila de pendências)
 

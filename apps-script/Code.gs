@@ -10,8 +10,12 @@
  *      chamada ao modelo flash com prompt de transcrição + classificação.
  *   4. Parsing defensivo do JSON (1 retry). Falhou de novo →
  *      processing_status='gemini_error' + move para Falhas.
- *   5. Valida enums, INSERT no Supabase (REST, service_role key),
- *      move o arquivo para Processados/YYYY-MM.
+ *   5. Cota do Gemini esgotada (HTTP 429): espera 20 s e tenta 1 vez de novo.
+ *      Se continuar esgotada, encerra a rodada SEM registrar nem mover nada —
+ *      os arquivos ficam no Inbox e entram nas próximas rodadas do trigger.
+ *   6. Valida enums, grava no Supabase (REST, service_role key) — INSERT para
+ *      arquivo novo, UPDATE quando já existe registro de falha (reprocesso) —
+ *      e move o arquivo para Processados/YYYY-MM.
  *
  * Configuração — Script Properties (Configurações do projeto → Propriedades):
  *   GEMINI_API_KEY        chave da API Gemini (Google AI Studio)
@@ -20,6 +24,8 @@
  *   FOLDER_INBOX_ID       ID da pasta "Swipe File/Inbox"
  *   FOLDER_PROCESSADOS_ID ID da pasta "Swipe File/Processados"
  *   FOLDER_FALHAS_ID      ID da pasta "Swipe File/Falhas"
+ *   GEMINI_MODEL          (opcional) nome do modelo Gemini; sem ela, vale o
+ *                         padrão definido em GEMINI_MODEL_PADRAO abaixo
  *
  * Nenhuma chave fica no código. Logs via Logger/console (visíveis em
  * "Execuções" e no Cloud Logging/Stackdriver).
@@ -30,11 +36,14 @@
 // Constantes
 // ---------------------------------------------------------------------------
 
-var GEMINI_MODEL = 'gemini-flash-latest'; // alias sempre apontando para o flash atual
+var GEMINI_MODEL_PADRAO = 'gemini-flash-latest'; // alias sempre apontando para o flash atual;
+                                                 // sobrescrevível pela Script Property GEMINI_MODEL
 var GEMINI_BASE = 'https://generativelanguage.googleapis.com';
 var MAX_FILE_BYTES = 50 * 1024 * 1024; // 50 MB (limite também do UrlFetchApp)
 var TIME_BUDGET_MS = 5 * 60 * 1000;    // para o script antes do limite de execução;
                                        // o que sobrar fica para a próxima rodada
+var ESPERA_COTA_MS = 20 * 1000;        // espera após um 429 de cota do Gemini antes
+                                       // da única retentativa (a API pede ~15 s)
 
 // Valores válidos dos enums do banco (validação antes do INSERT).
 var ENUMS = {
@@ -140,6 +149,8 @@ function getConfig_() {
       '. Configure em Configurações do projeto → Propriedades do script.');
   }
   cfg.SUPABASE_URL = cfg.SUPABASE_URL.replace(/\/+$/, '');
+  // Propriedade OPCIONAL: permite trocar o modelo sem editar o código.
+  cfg.GEMINI_MODEL = props.getProperty('GEMINI_MODEL') || GEMINI_MODEL_PADRAO;
   return cfg;
 }
 
@@ -193,7 +204,13 @@ function processInbox() {
     }
 
     try {
-      processarArquivo_(cfg, file, mediaType, mime);
+      var resultado = processarArquivo_(cfg, file, mediaType, mime);
+      if (resultado && resultado.cotaEsgotada) {
+        // A cota se recompõe sozinha (por minuto ou no dia seguinte); o trigger
+        // de 30 min retoma de onde parou, sem registrar falha nem mover nada.
+        Logger.log('Cota do Gemini esgotada — os arquivos restantes ficam no Inbox e serão processados nas próximas rodadas.');
+        break;
+      }
       processados++;
     } catch (e) {
       // Erro inesperado: loga e deixa o arquivo no Inbox para a próxima rodada.
@@ -204,16 +221,32 @@ function processInbox() {
   Logger.log('Rodada concluída. Arquivos processados: %s', String(processados));
 }
 
+/**
+ * Processa um único arquivo do Inbox. Todo caminho termina em exatamente um
+ * destes estados:
+ *   - movido para Processados + registro 'ok';
+ *   - movido para Falhas + registro de falha;
+ *   - deixado no Inbox sem registro novo, retornando { cotaEsgotada: true }
+ *     para o chamador encerrar a rodada (cota do Gemini esgotada).
+ */
 function processarArquivo_(cfg, file, mediaType, mime) {
   var fileId = file.getId();
   var fileName = file.getName();
   Logger.log('Processando: %s (%s)', fileName, mime);
 
   // Idempotência (1ª barreira): já existe registro para este drive_file_id?
-  if (existeNoSupabase_(cfg, fileId)) {
-    Logger.log('Já registrado no Supabase, só movendo para Processados: %s', fileName);
+  // Registro 'ok' → nada a refazer. Registro de falha (gemini_error/too_large)
+  // → reprocessa e ATUALIZA a linha existente, para o fluxo de recuperação
+  // "arraste de volta para o Inbox" funcionar de verdade.
+  var existente = buscarRegistroExistente_(cfg, fileId);
+  if (existente && existente.processing_status === 'ok') {
+    Logger.log('Já registrado com sucesso no Supabase, só movendo para Processados: %s', fileName);
     moverParaProcessados_(cfg, file);
     return;
+  }
+  if (existente) {
+    Logger.log('Registro existente com status "%s" — reprocessando e atualizando: %s',
+      String(existente.processing_status), fileName);
   }
 
   var convencao = parseNomeArquivo_(fileName);
@@ -221,31 +254,53 @@ function processarArquivo_(cfg, file, mediaType, mime) {
   // Arquivo grande demais: registra e move para Falhas.
   if (file.getSize() > MAX_FILE_BYTES) {
     Logger.log('Arquivo > 50 MB (%s bytes), movendo para Falhas: %s', String(file.getSize()), fileName);
-    inserirNoSupabase_(cfg, montarRegistroBase_(file, mediaType, 'too_large', convencao));
+    salvarNoSupabase_(cfg, montarRegistroBase_(file, mediaType, 'too_large', convencao), existente);
     moverPara_(file, cfg.FOLDER_FALHAS_ID);
     return;
   }
 
   // Upload para a Gemini File API + classificação (com 1 retry no parse).
+  // Cota esgotada (429) NÃO é falha do arquivo: espera 20 s (dentro do budget
+  // de tempo da rodada) e tenta 1 vez de novo; se continuar esgotada, sinaliza
+  // ao chamador e deixa o arquivo intocado no Inbox.
   var classificacao = null;
   try {
-    var geminiFile = uploadParaGemini_(cfg, file, mime);
-    classificacao = classificarComRetry_(cfg, geminiFile);
+    classificacao = analisarComGemini_(cfg, file, mime);
   } catch (e) {
-    console.error('Falha no Gemini para "' + fileName + '": ' + e.message);
+    if (e && e.cotaEsgotada) {
+      Logger.log('Cota do Gemini atingida (429); aguardando %s s para uma única retentativa: %s',
+        String(ESPERA_COTA_MS / 1000), fileName);
+      Utilities.sleep(ESPERA_COTA_MS);
+      try {
+        classificacao = analisarComGemini_(cfg, file, mime);
+      } catch (e2) {
+        if (e2 && e2.cotaEsgotada) {
+          return { cotaEsgotada: true };
+        }
+        console.error('Falha no Gemini para "' + fileName + '": ' + e2.message);
+      }
+    } else {
+      console.error('Falha no Gemini para "' + fileName + '": ' + e.message);
+    }
   }
 
   if (!classificacao) {
-    inserirNoSupabase_(cfg, montarRegistroBase_(file, mediaType, 'gemini_error', convencao));
+    salvarNoSupabase_(cfg, montarRegistroBase_(file, mediaType, 'gemini_error', convencao), existente);
     moverPara_(file, cfg.FOLDER_FALHAS_ID);
     return;
   }
 
   var registro = montarRegistroBase_(file, mediaType, 'ok', convencao);
   aplicarClassificacao_(registro, classificacao, mediaType);
-  inserirNoSupabase_(cfg, registro);
+  salvarNoSupabase_(cfg, registro, existente);
   moverParaProcessados_(cfg, file);
   Logger.log('OK: %s', fileName);
+}
+
+/** Pipeline completo do Gemini para um arquivo: upload + classificação. */
+function analisarComGemini_(cfg, file, mime) {
+  var geminiFile = uploadParaGemini_(cfg, file, mime);
+  return classificarComRetry_(cfg, geminiFile);
 }
 
 // ---------------------------------------------------------------------------
@@ -342,6 +397,21 @@ function normalizarTexto_(v) {
 // ---------------------------------------------------------------------------
 
 /**
+ * Monta e lança o erro de uma resposta HTTP do Gemini. HTTP 429 (ou corpo com
+ * RESOURCE_EXHAUSTED) marca o erro com cotaEsgotada=true, para o chamador
+ * distinguir "cota estourou, tente mais tarde" de falha real do arquivo.
+ */
+function lancarErroGemini_(etapa, res) {
+  var code = res.getResponseCode();
+  var body = res.getContentText() || '';
+  var err = new Error(etapa + ' falhou (' + code + '): ' + body.slice(0, 500));
+  if (code === 429 || body.indexOf('RESOURCE_EXHAUSTED') !== -1) {
+    err.cotaEsgotada = true;
+  }
+  throw err;
+}
+
+/**
  * Sobe o arquivo para a Gemini File API (protocolo resumable) e espera o
  * estado ACTIVE. Retorna { uri, mimeType }.
  */
@@ -365,7 +435,7 @@ function uploadParaGemini_(cfg, file, mime) {
     muteHttpExceptions: true
   });
   if (start.getResponseCode() >= 300) {
-    throw new Error('Gemini upload start falhou (' + start.getResponseCode() + '): ' + start.getContentText());
+    lancarErroGemini_('Gemini upload start', start);
   }
   var headers = start.getAllHeaders();
   var uploadUrl = headers['X-Goog-Upload-URL'] || headers['x-goog-upload-url'];
@@ -384,7 +454,7 @@ function uploadParaGemini_(cfg, file, mime) {
     muteHttpExceptions: true
   });
   if (up.getResponseCode() >= 300) {
-    throw new Error('Gemini upload falhou (' + up.getResponseCode() + '): ' + up.getContentText());
+    lancarErroGemini_('Gemini upload', up);
   }
   var info = JSON.parse(up.getContentText()).file;
 
@@ -398,7 +468,7 @@ function uploadParaGemini_(cfg, file, mime) {
       muteHttpExceptions: true
     });
     if (res.getResponseCode() >= 300) {
-      throw new Error('Gemini poll falhou (' + res.getResponseCode() + '): ' + res.getContentText());
+      lancarErroGemini_('Gemini poll', res);
     }
     info = JSON.parse(res.getContentText());
   }
@@ -412,12 +482,15 @@ function uploadParaGemini_(cfg, file, mime) {
  * Chama o modelo e faz parsing defensivo do JSON. Se a 1ª tentativa falhar
  * (rede, resposta vazia ou JSON inválido), tenta 1 vez de novo.
  * Retorna o objeto classificado, ou null se as duas tentativas falharem.
+ * Cota esgotada (429) NÃO consome o retry de parse: o erro sobe direto para
+ * quem chamou, que aplica a espera longa própria de cota.
  */
 function classificarComRetry_(cfg, geminiFile) {
   for (var tentativa = 1; tentativa <= 2; tentativa++) {
     try {
       return chamarGemini_(cfg, geminiFile);
     } catch (e) {
+      if (e && e.cotaEsgotada) throw e;
       Logger.log('Tentativa %s de classificação falhou: %s', String(tentativa), e.message);
       if (tentativa === 1) Utilities.sleep(3000);
     }
@@ -427,7 +500,7 @@ function classificarComRetry_(cfg, geminiFile) {
 
 function chamarGemini_(cfg, geminiFile) {
   var res = UrlFetchApp.fetch(
-    GEMINI_BASE + '/v1beta/models/' + GEMINI_MODEL + ':generateContent', {
+    GEMINI_BASE + '/v1beta/models/' + cfg.GEMINI_MODEL + ':generateContent', {
       method: 'post',
       contentType: 'application/json',
       headers: { 'x-goog-api-key': cfg.GEMINI_API_KEY },
@@ -447,7 +520,7 @@ function chamarGemini_(cfg, geminiFile) {
     });
 
   if (res.getResponseCode() >= 300) {
-    throw new Error('generateContent falhou (' + res.getResponseCode() + '): ' + res.getContentText().slice(0, 500));
+    lancarErroGemini_('generateContent', res);
   }
 
   var body = JSON.parse(res.getContentText());
@@ -490,24 +563,35 @@ function supabaseHeaders_(cfg) {
   };
 }
 
-/** Idempotência, 1ª barreira: GET por drive_file_id. */
-function existeNoSupabase_(cfg, driveFileId) {
+/**
+ * Idempotência, 1ª barreira: GET por drive_file_id. Retorna o registro
+ * existente ({ id, processing_status }) ou null se não houver.
+ */
+function buscarRegistroExistente_(cfg, driveFileId) {
   var res = UrlFetchApp.fetch(
-    cfg.SUPABASE_URL + '/rest/v1/ads?select=id&drive_file_id=eq.' + encodeURIComponent(driveFileId), {
+    cfg.SUPABASE_URL + '/rest/v1/ads?select=id,processing_status&drive_file_id=eq.' + encodeURIComponent(driveFileId), {
       headers: supabaseHeaders_(cfg),
       muteHttpExceptions: true
     });
   if (res.getResponseCode() >= 300) {
     throw new Error('Supabase GET falhou (' + res.getResponseCode() + '): ' + res.getContentText());
   }
-  return JSON.parse(res.getContentText()).length > 0;
+  var linhas = JSON.parse(res.getContentText());
+  return linhas.length > 0 ? linhas[0] : null;
 }
 
 /**
- * INSERT via REST. A unique constraint em drive_file_id é a 2ª barreira de
- * idempotência: um 409 aqui é tratado como "já existe" e não como erro.
+ * Grava o registro: UPDATE quando já existe linha para o drive_file_id
+ * (reprocesso de falha), INSERT caso contrário. A unique constraint em
+ * drive_file_id é a 2ª barreira de idempotência: um 409 no INSERT significa
+ * que outra rodada inseriu no meio do caminho — o fallback também atualiza
+ * a linha existente, para o resultado ser o mesmo dos dois jeitos.
  */
-function inserirNoSupabase_(cfg, registro) {
+function salvarNoSupabase_(cfg, registro, existente) {
+  if (existente) {
+    atualizarNoSupabase_(cfg, registro);
+    return;
+  }
   var headers = supabaseHeaders_(cfg);
   headers.Prefer = 'return=minimal';
   var res = UrlFetchApp.fetch(cfg.SUPABASE_URL + '/rest/v1/ads', {
@@ -519,11 +603,39 @@ function inserirNoSupabase_(cfg, registro) {
   });
   var code = res.getResponseCode();
   if (code === 409) {
-    Logger.log('Registro já existia (unique em drive_file_id): %s', registro.file_name);
+    Logger.log('Registro já existia (unique em drive_file_id), atualizando: %s', registro.file_name);
+    atualizarNoSupabase_(cfg, registro);
     return;
   }
   if (code >= 300) {
     throw new Error('Supabase INSERT falhou (' + code + '): ' + res.getContentText());
+  }
+}
+
+/**
+ * PATCH da linha existente (filtro por drive_file_id). Atualiza os campos do
+ * processamento (Gemini + processing_status + drive_folder etc.), mas preserva
+ * funil, por_que_salvei e origem — que podem ter sido editados no app enquanto
+ * o registro estava na fila de pendências.
+ */
+function atualizarNoSupabase_(cfg, registro) {
+  var payload = {};
+  Object.keys(registro).forEach(function (k) {
+    if (k === 'drive_file_id' || k === 'funil' || k === 'por_que_salvei' || k === 'origem') return;
+    payload[k] = registro[k];
+  });
+  var headers = supabaseHeaders_(cfg);
+  headers.Prefer = 'return=minimal';
+  var res = UrlFetchApp.fetch(
+    cfg.SUPABASE_URL + '/rest/v1/ads?drive_file_id=eq.' + encodeURIComponent(registro.drive_file_id), {
+      method: 'patch',
+      contentType: 'application/json',
+      headers: headers,
+      payload: JSON.stringify(payload),
+      muteHttpExceptions: true
+    });
+  if (res.getResponseCode() >= 300) {
+    throw new Error('Supabase UPDATE falhou (' + res.getResponseCode() + '): ' + res.getContentText());
   }
 }
 

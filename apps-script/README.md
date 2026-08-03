@@ -49,6 +49,15 @@ Crie as 6 propriedades abaixo:
 
 Nenhuma chave fica no código — tudo vem dessas propriedades.
 
+### Propriedade opcional: `GEMINI_MODEL`
+
+Permite trocar o modelo do Gemini sem editar o código. Se a propriedade não
+existir, vale o padrão definido no topo do `Code.gs` (`GEMINI_MODEL_PADRAO`).
+
+Dica: `gemini-flash-lite-latest` costuma ter um free tier maior (mais
+requisições por minuto e por dia) que o flash cheio — é uma boa opção para
+quem processa lotes grandes sem billing ativado e está esbarrando na cota.
+
 ## 4. Autorizar os escopos
 
 1. No editor, selecione a função `processInbox` no menu suspenso da barra
@@ -89,9 +98,17 @@ antes de criar o novo.
   `processing_status = 'too_large'`. Comprima e solte de novo no Inbox.
 - **Falha do Gemini** (após 1 retry automático): o arquivo vai para `Falhas`
   com `processing_status = 'gemini_error'`. Para reprocessar, arraste-o de
-  volta para o Inbox.
-- **Idempotência**: antes de inserir, o script consulta o Supabase pelo
-  `drive_file_id`; a unique constraint no banco é a segunda barreira. Rodar
-  duas vezes não duplica registros.
+  volta para o Inbox — o script detecta o registro de falha existente e o
+  **atualiza** (não cria linha duplicada).
+- **Cota do Gemini esgotada (HTTP 429)**: não é tratada como falha do arquivo.
+  O script espera 20 segundos e tenta uma vez de novo; se a cota continuar
+  esgotada, encerra a rodada sem registrar nem mover nada — os arquivos ficam
+  no Inbox e entram nas próximas rodadas do trigger (a cota se recompõe
+  sozinha, por minuto ou no dia seguinte).
+- **Idempotência**: antes de gravar, o script consulta o Supabase pelo
+  `drive_file_id`. Registro com `processing_status = 'ok'` → o arquivo só é
+  movido para Processados, sem reprocessar. Registro de falha → reprocessa e
+  atualiza a linha existente. A unique constraint no banco é a segunda
+  barreira: rodar duas vezes não duplica registros.
 - **Logs**: tudo via `Logger`/`console`, visível em **Execuções** e no
   Cloud Logging (Stackdriver).
