@@ -94,7 +94,7 @@ export default function Pendencias() {
                   onClick={() => setSelecionado(ad)}
                   title="Abrir detalhes"
                 >
-                  <ThumbDrive driveFileId={ad.drive_file_id} alt={ad.file_name || 'anúncio'} />
+                  <ThumbDrive driveFileId={ad.drive_file_id} thumbBase64={ad.thumb_base64} alt={ad.file_name || 'anúncio'} />
                 </button>
                 <div className="pendencia-info">
                   <p className="pendencia-nome">{ad.file_name || ad.drive_file_id}</p>

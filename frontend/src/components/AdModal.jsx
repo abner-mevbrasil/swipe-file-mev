@@ -1,5 +1,5 @@
 import { useEffect, useState } from 'react';
-import { previewUrl, imagemAltaUrl, driveFileUrl } from '../lib/drive';
+import { previewUrl, driveFileUrl } from '../lib/drive';
 import { atualizarAd, hojeISO } from '../lib/ads';
 import {
   FUNIL, NIVEL_CONSCIENCIA, TIPO_HOOK, ESTRUTURA, FORMATO, ORIGEM,
@@ -127,21 +127,15 @@ export default function AdModal({ ad: adInicial, onFechar, onSaved }) {
         <button className="modal-fechar" onClick={onFechar} aria-label="Fechar">×</button>
 
         <div className="modal-midia">
-          {ad.media_type === 'video' ? (
-            <iframe
-              src={previewUrl(ad.drive_file_id)}
-              title={ad.file_name || 'vídeo'}
-              allow="autoplay; fullscreen"
-              allowFullScreen
-            />
-          ) : (
-            <img
-              src={imagemAltaUrl(ad.drive_file_id)}
-              alt={ad.file_name || 'imagem'}
-              referrerPolicy="no-referrer"
-              onError={(e) => { e.currentTarget.style.display = 'none'; }}
-            />
-          )}
+          {/* Vídeo E imagem usam o iframe de preview do Drive: a URL de
+              thumbnail como <img> é requisição third-party e o navegador
+              bloqueia os cookies do Google — o iframe não sofre disso. */}
+          <iframe
+            src={previewUrl(ad.drive_file_id)}
+            title={ad.file_name || (ad.media_type === 'video' ? 'vídeo' : 'imagem')}
+            allow="autoplay; fullscreen"
+            allowFullScreen
+          />
           <p className="modal-midia-nota">
             O player usa sua sessão Google — se não carregar,{' '}
             <a href={driveFileUrl(ad.drive_file_id)} target="_blank" rel="noreferrer">

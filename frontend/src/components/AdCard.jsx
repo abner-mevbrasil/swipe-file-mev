@@ -3,15 +3,23 @@ import { thumbnailUrl } from '../lib/drive';
 import { labelDe, semAnotacao, FUNIL, FORMATO, STATUS_PERFORMANCE, PROCESSING_STATUS } from '../lib/constants';
 
 /**
- * Thumbnail do Drive com fallback: a URL exige sessão Google ativa no
- * navegador — sem ela o carregamento falha e mostramos um placeholder.
+ * Miniatura com cadeia de fallback:
+ *   1. thumb_base64 (data URI gravada no banco na ingestão) — autocontida,
+ *      não depende de cookies do Google;
+ *   2. URL de thumbnail do Drive — costuma falhar porque o navegador bloqueia
+ *      cookies third-party, mas não custa tentar;
+ *   3. placeholder.
  */
-export function ThumbDrive({ driveFileId, alt, size = 'w400' }) {
-  const [falhou, setFalhou] = useState(false);
+export function ThumbDrive({ driveFileId, thumbBase64, alt, size = 'w400' }) {
+  const [falhouBase64, setFalhouBase64] = useState(false);
+  const [falhouDrive, setFalhouDrive] = useState(false);
 
-  if (!driveFileId || falhou) {
+  const usarBase64 = Boolean(thumbBase64) && !falhouBase64;
+  const usarDrive = !usarBase64 && Boolean(driveFileId) && !falhouDrive;
+
+  if (!usarBase64 && !usarDrive) {
     return (
-      <div className="thumb thumb-placeholder" title="Thumbnail indisponível (faça login no Google nesta sessão)">
+      <div className="thumb thumb-placeholder" title="Thumbnail indisponível">
         <span>sem preview</span>
       </div>
     );
@@ -19,11 +27,11 @@ export function ThumbDrive({ driveFileId, alt, size = 'w400' }) {
   return (
     <img
       className="thumb"
-      src={thumbnailUrl(driveFileId, size)}
+      src={usarBase64 ? thumbBase64 : thumbnailUrl(driveFileId, size)}
       alt={alt}
       loading="lazy"
       referrerPolicy="no-referrer"
-      onError={() => setFalhou(true)}
+      onError={() => (usarBase64 ? setFalhouBase64(true) : setFalhouDrive(true))}
     />
   );
 }
@@ -44,7 +52,7 @@ export default function AdCard({ ad, onClick }) {
     <article className="card" onClick={onClick} tabIndex={0}
       onKeyDown={(e) => { if (e.key === 'Enter') onClick(); }}>
       <div className="card-thumb">
-        <ThumbDrive driveFileId={ad.drive_file_id} alt={ad.file_name || 'anúncio'} />
+        <ThumbDrive driveFileId={ad.drive_file_id} thumbBase64={ad.thumb_base64} alt={ad.file_name || 'anúncio'} />
         <span className="badge badge-origem" title={proprio ? 'Anúncio próprio' : 'Referência externa'}>
           {proprio ? '★ próprio' : '⤴ externo'}
         </span>

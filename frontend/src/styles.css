@@ -294,9 +294,13 @@ main { padding: 14px 20px 40px; max-width: 1600px; margin: 0 auto; }
   background: var(--superficie);
   border-radius: var(--raio);
   width: min(1180px, 100%);
-  max-height: calc(100vh - 40px);
+  max-height: min(92vh, calc(100vh - 40px));
   display: grid;
   grid-template-columns: minmax(0, 7fr) minmax(320px, 5fr);
+  /* A linha única do grid não pode crescer além do modal — é isso que
+     limita a altura da coluna lateral e ativa o scroll dela. Sem isso,
+     a linha cresce com o conteúdo e o overflow:hidden corta os metadados. */
+  grid-template-rows: minmax(0, 1fr);
   overflow: hidden;
 }
 
@@ -320,6 +324,7 @@ main { padding: 14px 20px 40px; max-width: 1600px; margin: 0 auto; }
   flex-direction: column;
   justify-content: center;
   min-height: 320px;
+  min-width: 0;
 }
 
 .modal-midia iframe {
@@ -327,13 +332,6 @@ main { padding: 14px 20px 40px; max-width: 1600px; margin: 0 auto; }
   aspect-ratio: 16 / 10;
   border: none;
   flex: 1;
-}
-
-.modal-midia img {
-  max-width: 100%;
-  max-height: calc(100vh - 140px);
-  object-fit: contain;
-  margin: auto;
 }
 
 .modal-midia-nota {
@@ -357,6 +355,7 @@ main { padding: 14px 20px 40px; max-width: 1600px; margin: 0 auto; }
 .modal-lateral {
   padding: 16px;
   overflow-y: auto;
+  min-height: 0;
 }
 
 .hook-destaque {
@@ -514,6 +513,7 @@ main { padding: 14px 20px 40px; max-width: 1600px; margin: 0 auto; }
   .grid { grid-template-columns: repeat(auto-fill, minmax(160px, 1fr)); }
   .modal {
     grid-template-columns: 1fr;
+    grid-template-rows: none; /* no mobile é o modal inteiro que rola */
     max-height: calc(100vh - 24px);
     overflow-y: auto;
   }
