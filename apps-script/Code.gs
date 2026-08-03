@@ -15,7 +15,9 @@
  *      os arquivos ficam no Inbox e entram nas próximas rodadas do trigger.
  *   6. Captura a miniatura do Drive como data URI (thumb_base64) — o front
  *      não consegue carregar a URL de thumbnail do Drive como <img> porque o
- *      navegador bloqueia cookies third-party. Falha na miniatura NUNCA
+ *      navegador bloqueia cookies third-party. Tenta getThumbnail() e, se
+ *      vier vazio (caso comum em vídeos), busca o thumbnailLink pela Drive
+ *      API v3 com o token OAuth do próprio script. Falha na miniatura NUNCA
  *      derruba o arquivo: grava null e segue.
  *   7. Valida enums, grava no Supabase (REST, service_role key) — INSERT para
  *      arquivo novo, UPDATE quando já existe registro de falha (reprocesso) —
@@ -354,15 +356,28 @@ function montarRegistroBase_(file, mediaType, status, convencao) {
 /**
  * Gera a miniatura do arquivo como data URI (base64), para a galeria não
  * depender da URL de thumbnail do Drive (que o navegador bloqueia por ser
- * requisição third-party sem cookies). Retorna null quando o Drive não tem
- * miniatura ou quando ela fica grande demais. NUNCA lança erro: falha de
- * miniatura não pode derrubar o processamento do arquivo.
+ * requisição third-party sem cookies).
+ *
+ * Cadeia de tentativas:
+ *   1. file.getThumbnail() do DriveApp — funciona para imagens, mas devolve
+ *      null para a maioria dos vídeos (limitação conhecida do método).
+ *   2. Fallback: thumbnailLink da Drive API v3 via UrlFetchApp, usando o
+ *      token OAuth que o script já tem (nenhum serviço avançado necessário).
+ *      O Drive gera miniatura de vídeo no servidor; ela só não é exposta
+ *      pelo getThumbnail().
+ *   3. Tudo falhou → null, com log nomeando o arquivo.
+ *
+ * Retorna null também quando a miniatura fica grande demais. NUNCA lança
+ * erro: falha de miniatura não pode derrubar o processamento do arquivo.
  */
 function gerarThumbBase64_(file) {
   try {
     var blob = file.getThumbnail();
+    if (!blob || blob.getBytes().length === 0) {
+      blob = buscarThumbnailPelaDriveApi_(file);
+    }
     if (!blob) {
-      Logger.log('Drive não gerou miniatura para: %s', file.getName());
+      Logger.log('Sem miniatura disponível (getThumbnail e Drive API) para: %s', file.getName());
       return null;
     }
     var base64 = Utilities.base64Encode(blob.getBytes());
@@ -377,6 +392,55 @@ function gerarThumbBase64_(file) {
       file.getName(), e.message);
     return null;
   }
+}
+
+/**
+ * Fallback de miniatura: busca o thumbnailLink do arquivo na Drive API v3 e
+ * baixa a imagem. Usa ScriptApp.getOAuthToken() — o escopo do Drive já foi
+ * concedido ao script por causa do DriveApp, então não é preciso habilitar
+ * o serviço avançado do Drive nem autorizar nada de novo.
+ *
+ * O thumbnailLink vem assinado (costuma funcionar sem header); se o download
+ * simples não devolver 200, repete UMA vez com o Bearer token. Retorna o
+ * Blob da miniatura ou null.
+ */
+function buscarThumbnailPelaDriveApi_(file) {
+  var token = ScriptApp.getOAuthToken();
+  var meta = UrlFetchApp.fetch(
+    'https://www.googleapis.com/drive/v3/files/' + encodeURIComponent(file.getId()) +
+    '?fields=thumbnailLink&supportsAllDrives=true', {
+      headers: { Authorization: 'Bearer ' + token },
+      muteHttpExceptions: true
+    });
+  if (meta.getResponseCode() >= 300) {
+    Logger.log('Drive API não devolveu metadados da miniatura (%s) para: %s',
+      String(meta.getResponseCode()), file.getName());
+    return null;
+  }
+  var link = JSON.parse(meta.getContentText()).thumbnailLink;
+  if (!link) {
+    Logger.log('Drive API sem thumbnailLink para: %s', file.getName());
+    return null;
+  }
+
+  // O link vem com "=s220" no final (miniatura pequena); pede s400 para a
+  // galeria não ficar pixelada.
+  link = link.replace(/=s\d+$/, '=s400');
+
+  var res = UrlFetchApp.fetch(link, { muteHttpExceptions: true });
+  if (res.getResponseCode() !== 200) {
+    // Alguns links exigem autenticação: repete uma vez com o token.
+    res = UrlFetchApp.fetch(link, {
+      headers: { Authorization: 'Bearer ' + token },
+      muteHttpExceptions: true
+    });
+  }
+  if (res.getResponseCode() !== 200) {
+    Logger.log('Download do thumbnailLink falhou (%s) para: %s',
+      String(res.getResponseCode()), file.getName());
+    return null;
+  }
+  return res.getBlob();
 }
 
 function nomePastaPai_(file) {
