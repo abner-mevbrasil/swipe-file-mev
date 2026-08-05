@@ -177,6 +177,30 @@ main { padding: 14px 20px 40px; max-width: 1600px; margin: 0 auto; }
   font-weight: 600;
 }
 
+/* Toggle do modo de busca: Exata (FTS) | Por ideia (semântica) */
+.modo-busca {
+  display: flex;
+  border: 1px solid var(--borda);
+  border-radius: 6px;
+  overflow: hidden;
+}
+
+.modo-busca button {
+  background: var(--superficie);
+  color: var(--texto-suave);
+  border: none;
+  border-radius: 0;
+  padding: 8px 12px;
+  font-weight: 500;
+  font-size: 13px;
+}
+.modo-busca button + button { border-left: 1px solid var(--borda); }
+.modo-busca button.ativo {
+  background: var(--acento-suave);
+  color: var(--acento);
+  font-weight: 600;
+}
+
 .barra-filtros {
   display: flex;
   flex-wrap: wrap;

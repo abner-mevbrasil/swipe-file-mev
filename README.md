@@ -6,8 +6,10 @@ classificação pesquisável** de cada anúncio.
 
 Você arrasta um vídeo para uma pasta do Drive; 30 minutos depois ele aparece
 na galeria transcrito, classificado (nível de consciência, sofisticação,
-tipo de hook, estrutura, formato…) e encontrável por busca full-text em
-português.
+tipo de hook, estrutura, formato…) e encontrável de dois jeitos: busca
+full-text em português (modo **Exata**) e busca semântica (modo **Por
+ideia** — descreva a ideia, ex.: "hook de medo para dor no joelho", e o
+banco devolve os anúncios mais próximos por similaridade de embeddings).
 
 - **Usuário único** (Abner) — nada é público.
 - **Custo zero**: Google Drive (storage), Apps Script (ingestão), Gemini
@@ -74,7 +76,23 @@ Siga o passo a passo em [`apps-script/README.md`](apps-script/README.md):
 pastas do Drive (`Swipe File/Inbox`, `Processados`, `Falhas`), projeto no
 script.google.com, Script Properties, autorização e `setupTrigger()`.
 
-### 3. Front-end (galeria)
+### 3. Edge Function da busca semântica
+
+A busca "Por ideia" da galeria depende da Edge Function `busca-semantica`
+(e da migration 004, que cria a coluna `embedding` e a RPC `match_ads`):
+
+1. No dashboard do Supabase: **Edge Functions → Deploy new function** →
+   nome **`busca-semantica`** → cole o conteúdo de
+   [`supabase/functions/busca-semantica/index.ts`](supabase/functions/busca-semantica/index.ts).
+   Mantenha a verificação de JWT ligada (**verify JWT**, o padrão).
+2. Em **Edge Functions → Secrets**, adicione o secret **`GEMINI_API_KEY`**
+   (a mesma chave do Apps Script). `SUPABASE_URL` e `SUPABASE_ANON_KEY` já
+   são injetadas automaticamente pelo runtime.
+
+A função exige o JWT do usuário logado e consulta o banco com a autorização
+do próprio chamador — o RLS continua valendo (nada de service_role).
+
+### 4. Front-end (galeria)
 
 Siga [`frontend/README.md`](frontend/README.md): rodar local com
 `npm run dev` e deploy no Cloudflare Pages (ou Vercel) com as env vars
@@ -117,12 +135,13 @@ sequência, pelo workflow acima.
 
 ### Backfills automáticos no trigger
 
-Os backfills de miniaturas (`thumb_base64`) e de estruturas de roteiro
-(`estrutura_roteiro`) **não precisam mais ser rodados à mão**: o próprio
-trigger de 30 minutos do Apps Script, depois de processar o Inbox, usa o
-tempo restante da rodada para completar pendências em lotes pequenos. Ao
-longo das rodadas, todo o acervo converge sozinho. As funções manuais
-(`backfillThumbnails()` / `backfillEstruturas()`) continuam existindo para
+Os backfills de miniaturas (`thumb_base64`), de estruturas de roteiro
+(`estrutura_roteiro`) e de embeddings da busca semântica (`embedding`)
+**não precisam ser rodados à mão**: o próprio trigger de 30 minutos do Apps
+Script, depois de processar o Inbox, usa o tempo restante da rodada para
+completar pendências em lotes pequenos. Ao longo das rodadas, todo o acervo
+converge sozinho. As funções manuais (`backfillThumbnails()` /
+`backfillEstruturas()` / `backfillEmbeddings()`) continuam existindo para
 acelerar acervos grandes — detalhes em
 [`docs/OPERACAO.md`](docs/OPERACAO.md).
 
@@ -143,7 +162,13 @@ acelerar acervos grandes — detalhes em
 - [ ] Login funciona com o usuário único; sem login nada é lido (RLS);
       não existe tela de cadastro.
 - [ ] Busca em português encontra palavras da transcrição, do hook, do
-      mecanismo e da anotação (FTS `websearch`).
+      mecanismo e da anotação (FTS `websearch`, modo "Exata").
+- [ ] Busca "Por ideia" (semântica) devolve anúncios relacionados mesmo sem
+      as palavras exatas; sem embeddings gerados ainda, mostra o aviso de
+      que eles podem estar sendo gerados.
+- [ ] Botão "Copiar briefing" no detail view copia o bloco de texto com
+      hook, estrutura, mecanismo, classificação e anotação — omitindo os
+      campos vazios.
 - [ ] Filtros combináveis funcionam (funil, consciência, hook, estrutura,
       formato, origem, performance, tom MEV) + ordenação por recência e
       duração.
@@ -161,7 +186,8 @@ acelerar acervos grandes — detalhes em
 
 ```
 README.md                        ← este arquivo
-supabase/migrations/             ← schema, FTS pt-BR, RLS (001..003)
+supabase/migrations/             ← schema, FTS pt-BR, RLS, pgvector (001..004)
+supabase/functions/busca-semantica/ ← Edge Function da busca "Por ideia"
 apps-script/Code.gs              ← ingestão (colar no script.google.com)
 apps-script/README.md            ← instalação passo a passo
 frontend/                        ← app React + Vite (galeria)

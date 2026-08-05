@@ -20,7 +20,12 @@ const FILTROS = [
 
 const FILTROS_VAZIOS = Object.fromEntries(FILTROS.map((f) => [f.campo, '']));
 
-/** Galeria (home): grid de cards com filtros combináveis, busca FTS e ordenação. */
+/**
+ * Galeria (home): grid de cards com filtros combináveis, ordenação e busca em
+ * dois modos — "Exata" (full-text/FTS, palavras literais) e "Por ideia"
+ * (semântica: a Edge Function busca-semantica gera o embedding da consulta e
+ * o banco devolve os anúncios mais próximos por distância de cosseno).
+ */
 export default function Galeria() {
   const [ads, setAds] = useState([]);
   const [carregando, setCarregando] = useState(true);
@@ -28,16 +33,37 @@ export default function Galeria() {
   const [filtros, setFiltros] = useState(FILTROS_VAZIOS);
   const [buscaDigitada, setBuscaDigitada] = useState('');
   const [busca, setBusca] = useState('');
+  const [modoBusca, setModoBusca] = useState('exata'); // 'exata' | 'ideia'
   const [ordenacao, setOrdenacao] = useState('recentes');
   const [selecionado, setSelecionado] = useState(null);
+
+  const buscaSemantica = modoBusca === 'ideia' && Boolean(busca.trim());
 
   useEffect(() => {
     let cancelado = false;
 
-    async function buscar() {
-      setCarregando(true);
-      setErro(null);
+    /**
+     * Modo "Por ideia": a Edge Function devolve os ~24 anúncios mais próximos
+     * da ideia descrita, já em ordem de relevância. Os filtros são aplicados
+     * AQUI, client-side, sobre esse conjunto pequeno — é o comportamento
+     * correto mais simples (filtrar no banco ANTES do ranking exigiria passar
+     * cada filtro para a RPC; sem valor para um acervo de usuário único).
+     * A ordenação também fica pela relevância, não pelo select "Ordenar".
+     */
+    async function buscarPorIdeia() {
+      const { data, error } = await supabase.functions.invoke('busca-semantica', {
+        body: { q: busca.trim() },
+      });
+      if (error) throw new Error(error.message);
+      let lista = data?.ads ?? [];
+      for (const { campo } of FILTROS) {
+        if (filtros[campo]) lista = lista.filter((ad) => String(ad[campo]) === filtros[campo]);
+      }
+      return lista;
+    }
 
+    /** Modo "Exata": busca FTS + filtros + ordenação direto no banco. */
+    async function buscarExata() {
       let q = supabase.from('ads').select('*');
 
       // Busca full-text em português (transcrição + hook + mecanismo + anotação).
@@ -60,19 +86,28 @@ export default function Galeria() {
       }
 
       const { data, error } = await q.limit(500);
-      if (cancelado) return;
-      if (error) {
-        setErro(`Erro ao carregar: ${error.message}`);
+      if (error) throw new Error(error.message);
+      return data;
+    }
+
+    async function buscar() {
+      setCarregando(true);
+      setErro(null);
+      try {
+        const lista = buscaSemantica ? await buscarPorIdeia() : await buscarExata();
+        if (cancelado) return;
+        setAds(lista);
+      } catch (e) {
+        if (cancelado) return;
+        setErro(`Erro ao carregar: ${e.message}`);
         setAds([]);
-      } else {
-        setAds(data);
       }
       setCarregando(false);
     }
 
     buscar();
     return () => { cancelado = true; };
-  }, [filtros, busca, ordenacao]);
+  }, [filtros, busca, ordenacao, buscaSemantica]);
 
   const temFiltroAtivo = busca || Object.values(filtros).some(Boolean);
 
@@ -94,9 +129,31 @@ export default function Galeria() {
         className="barra-busca"
         onSubmit={(e) => { e.preventDefault(); setBusca(buscaDigitada); }}
       >
+        {/* Toggle do modo de busca: "Exata" = FTS por palavras literais;
+            "Por ideia" = semântica via Edge Function (pgvector). */}
+        <div className="modo-busca" role="group" aria-label="Modo de busca">
+          <button
+            type="button"
+            className={modoBusca === 'exata' ? 'ativo' : ''}
+            aria-pressed={modoBusca === 'exata'}
+            onClick={() => setModoBusca('exata')}
+          >
+            Exata
+          </button>
+          <button
+            type="button"
+            className={modoBusca === 'ideia' ? 'ativo' : ''}
+            aria-pressed={modoBusca === 'ideia'}
+            onClick={() => setModoBusca('ideia')}
+          >
+            Por ideia
+          </button>
+        </div>
         <input
           type="search"
-          placeholder="Buscar na transcrição, hook, mecanismo ou anotação…"
+          placeholder={modoBusca === 'ideia'
+            ? 'Descreva a ideia, ex.: hook de medo para dor no joelho…'
+            : 'Buscar na transcrição, hook, mecanismo ou anotação…'}
           value={buscaDigitada}
           onChange={(e) => setBuscaDigitada(e.target.value)}
         />
@@ -137,9 +194,11 @@ export default function Galeria() {
         <p className="estado-vazio">Carregando…</p>
       ) : ads.length === 0 ? (
         <p className="estado-vazio">
-          {temFiltroAtivo
-            ? 'Nada encontrado com esses filtros.'
-            : 'Nenhum anúncio ainda. Solte arquivos na pasta Inbox do Drive.'}
+          {buscaSemantica
+            ? 'Nenhum resultado — os embeddings podem ainda estar sendo gerados (o robô completa o acervo aos poucos).'
+            : temFiltroAtivo
+              ? 'Nada encontrado com esses filtros.'
+              : 'Nenhum anúncio ainda. Solte arquivos na pasta Inbox do Drive.'}
         </p>
       ) : (
         <>

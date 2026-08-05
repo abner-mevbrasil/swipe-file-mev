@@ -161,6 +161,39 @@ Detalhes:
   quantos ficaram sem estrutura gerada e quantos ainda restam com a coluna
   null.
 
+## Backfill de embeddings (`backfillEmbeddings`)
+
+Na ingestão, o script também gera o **embedding** do anúncio (API de
+embeddings do Gemini, 768 dimensões) a partir de transcrição + hook +
+mecanismo + resumo visual — é o que alimenta a busca semântica ("Por ideia")
+do front. Registros gravados **antes** da migration
+`004_busca_semantica.sql` ficaram sem essa coluna preenchida.
+
+> **Não é obrigatório rodar à mão**: o próprio trigger de 30 minutos,
+> depois de processar o Inbox, completa os embeddings pendentes em lotes
+> pequenos (backfill oportunista). A função manual continua útil para
+> acelerar um acervo grande.
+
+Para preenchê-los manualmente (opcional):
+
+1. Aplique a migration `supabase/migrations/004_busca_semantica.sql` no
+   SQL Editor (ou deixe o workflow de migrations aplicar — veja o README na
+   raiz).
+2. No editor do Apps Script, selecione a função `backfillEmbeddings` e clique
+   em **Executar**.
+
+Detalhes:
+
+- Usa os textos já gravados no Supabase (sem upload de arquivo) e faz uma
+  chamada `embedContent` por registro. A **cota de embeddings é separada** da
+  cota de transcrição (`generateContent`) e bem mais generosa — dá para
+  completar um acervo grande numa execução.
+- **429**: mesmo tratamento gracioso do resto do script — espera 20 segundos,
+  tenta uma vez de novo e, se persistir, encerra a rodada sem marcar nada.
+- Só considera linhas com `embedding` null, `transcricao` preenchida e
+  `processing_status = 'ok'`. Respeita o orçamento de ~4,5 minutos e continua
+  de onde parou na próxima execução; os logs mostram o resumo da rodada.
+
 ## Comportamentos importantes
 
 - **Só vídeo e imagem** (por MIME type) são processados; outros arquivos são

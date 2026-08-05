@@ -50,6 +50,47 @@ no Inbox**, sem marcar nada como falha. Nas próximas rodadas do trigger
 lotes grandes, pode levar algumas horas (ou até o dia seguinte, no caso do
 limite diário) para a fila esvaziar.
 
+## Busca: modo "Exata" e modo "Por ideia"
+
+A barra de busca da galeria tem um seletor de modo:
+
+- **Exata** (padrão): busca full-text em português — encontra as palavras
+  literais na transcrição, no hook, no mecanismo e na anotação. Os filtros e
+  a ordenação funcionam normalmente, direto no banco.
+- **Por ideia** (semântica): descreva a ideia com suas palavras — ex.:
+  "hook de medo para dor no joelho" — e o sistema devolve os anúncios mais
+  PRÓXIMOS da ideia, mesmo sem nenhuma palavra em comum. Os resultados vêm
+  em ordem de similaridade (o select "Ordenar" não se aplica) e os filtros
+  são aplicados sobre esse conjunto.
+
+Como funciona por baixo: cada anúncio ganha um *embedding* (vetor numérico
+gerado pelo Gemini a partir de transcrição + hook + mecanismo + resumo
+visual), gravado na ingestão. A consulta vira um embedding também, e o banco
+compara por distância de cosseno (pgvector).
+
+**Anúncios antigos**: quem foi salvo antes da migration 004 ainda não tem
+embedding — o próprio trigger de 30 minutos completa as pendências em lotes
+pequenos (veja "Backfills automáticos" abaixo). Enquanto isso, a busca por
+ideia só enxerga os anúncios que já têm embedding; se vier vazia, o app
+avisa que os embeddings podem ainda estar sendo gerados. Para acelerar,
+rode `backfillEmbeddings()` no Apps Script.
+
+## Copiar briefing (detail view)
+
+No topo do detalhe de cada anúncio, o botão **Copiar briefing** copia um
+bloco de texto puro pronto para colar num doc de roteiro:
+
+```
+BRIEFING — nome-do-arquivo.mp4
+Hook (3s): …
+Estrutura do roteiro: …
+Mecanismo/Promessa: …
+Classificação: Consciente do problema · sofisticação 3/5 · hook Pergunta · PAS · UGC
+Por que salvei: …
+```
+
+Campos vazios são omitidos — o bloco só traz o que existe no registro.
+
 ## Estrutura do roteiro (template com colchetes)
 
 No detalhe de cada anúncio, a seção **Estrutura do roteiro** mostra o roteiro
@@ -66,7 +107,7 @@ minutos preenche as pendências em lotes pequenos (veja "Backfills
 automáticos" abaixo). Se quiser acelerar um acervo grande, rode
 `backfillEstruturas()` manualmente no Apps Script — mas não é necessário.
 
-## Backfills automáticos (miniaturas e estruturas)
+## Backfills automáticos (miniaturas, estruturas e embeddings)
 
 Depois de processar o Inbox, cada rodada do trigger de 30 minutos usa o tempo
 que sobrar para completar registros antigos, em lotes pequenos:
@@ -77,13 +118,17 @@ que sobrar para completar registros antigos, em lotes pequenos:
   `processing_status = 'ok'`): uma chamada só de texto ao Gemini por
   registro. Se a cota estourar (429), a fase encerra graciosamente e o
   restante entra nas próximas rodadas.
+- **Embeddings da busca semântica** (`embedding` null, com transcrição e
+  `processing_status = 'ok'`): uma chamada à API de embeddings do Gemini por
+  registro (cota separada da de transcrição, e bem mais generosa). Mesmo
+  tratamento gracioso de 429.
 
 **O que você precisa fazer: nada.** Ao longo das rodadas o acervo converge
 sozinho; os logs de cada execução mostram uma linha de resumo por fase. As
-funções manuais `backfillThumbnails()` e `backfillEstruturas()` continuam
-existindo no Apps Script (lotes maiores, úteis para acelerar), mas **não são
-mais necessárias**. Uma falha de backfill nunca afeta o processamento do
-Inbox.
+funções manuais `backfillThumbnails()`, `backfillEstruturas()` e
+`backfillEmbeddings()` continuam existindo no Apps Script (lotes maiores,
+úteis para acelerar), mas **não são mais necessárias**. Uma falha de
+backfill nunca afeta o processamento do Inbox.
 
 ## Migrations do banco (aplicadas sozinhas no merge)
 

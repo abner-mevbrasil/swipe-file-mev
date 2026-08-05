@@ -59,6 +59,28 @@ function EstruturaRoteiro({ texto }) {
 }
 
 /**
+ * Monta o briefing do anúncio em texto puro (pt-BR), pronto para colar num
+ * doc de roteiro. Campos vazios são OMITIDOS — nenhuma linha em branco ou
+ * rótulo sem conteúdo no lugar do dado ausente.
+ */
+export function montarBriefing(ad) {
+  const linhas = [ad.file_name ? `BRIEFING — ${ad.file_name}` : 'BRIEFING'];
+  if (ad.hook_3s) linhas.push(`Hook (3s): ${ad.hook_3s}`);
+  if (ad.estrutura_roteiro) linhas.push(`Estrutura do roteiro: ${ad.estrutura_roteiro}`);
+  if (ad.mecanismo_promessa) linhas.push(`Mecanismo/Promessa: ${ad.mecanismo_promessa}`);
+  const classificacao = [
+    ad.nivel_consciencia && labelDe(NIVEL_CONSCIENCIA, ad.nivel_consciencia),
+    ad.sofisticacao_mercado != null && `sofisticação ${ad.sofisticacao_mercado}/5`,
+    ad.tipo_hook && `hook ${labelDe(TIPO_HOOK, ad.tipo_hook)}`,
+    ad.estrutura && labelDe(ESTRUTURA, ad.estrutura),
+    ad.formato && labelDe(FORMATO, ad.formato),
+  ].filter(Boolean);
+  if (classificacao.length) linhas.push(`Classificação: ${classificacao.join(' · ')}`);
+  if (ad.por_que_salvei) linhas.push(`Por que salvei: ${ad.por_que_salvei}`);
+  return linhas.join('\n');
+}
+
+/**
  * Detail view em modal: mídia à esquerda, metadados e campos manuais
  * editáveis (com estado otimista) à direita.
  */
@@ -67,6 +89,7 @@ export default function AdModal({ ad: adInicial, onFechar, onSaved }) {
   const [erro, setErro] = useState(null);
   const [copiado, setCopiado] = useState(false);
   const [estruturaCopiada, setEstruturaCopiada] = useState(false);
+  const [briefingCopiado, setBriefingCopiado] = useState(false);
   const [rascunhoAnotacao, setRascunhoAnotacao] = useState(adInicial.por_que_salvei || '');
   const [rascunhoTags, setRascunhoTags] = useState((adInicial.tags || []).join(', '));
 
@@ -149,6 +172,17 @@ export default function AdModal({ ad: adInicial, onFechar, onSaved }) {
     }
   }
 
+  /** Copia o briefing completo (hook + estrutura + mecanismo + classificação). */
+  async function copiarBriefing() {
+    try {
+      await navigator.clipboard.writeText(montarBriefing(ad));
+      setBriefingCopiado(true);
+      setTimeout(() => setBriefingCopiado(false), 1500);
+    } catch {
+      setErro('Não foi possível copiar (permissão do navegador).');
+    }
+  }
+
   return (
     <div className="modal-backdrop" onClick={onFechar}>
       <div className="modal" onClick={(e) => e.stopPropagation()}>
@@ -178,9 +212,16 @@ export default function AdModal({ ad: adInicial, onFechar, onSaved }) {
         <div className="modal-lateral">
           {erro && <p className="erro">{erro}</p>}
 
-          {/* Hook em destaque no topo */}
+          {/* Hook em destaque no topo + botão que copia o briefing inteiro
+              (hook, estrutura, mecanismo, classificação, anotação) em texto
+              puro, pronto para colar num doc de roteiro. */}
           <div className="hook-destaque">
-            <span className="campo-rotulo">Hook (3s)</span>
+            <div className="secao-cabecalho">
+              <span className="campo-rotulo">Hook (3s)</span>
+              <button type="button" className="btn-mini" onClick={copiarBriefing}>
+                {briefingCopiado ? 'Copiado!' : 'Copiar briefing'}
+              </button>
+            </div>
             <p>{ad.hook_3s || '—'}</p>
           </div>
 

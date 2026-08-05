@@ -19,19 +19,25 @@
  *      vier vazio (caso comum em vídeos), busca o thumbnailLink pela Drive
  *      API v3 com o token OAuth do próprio script. Falha na miniatura NUNCA
  *      derruba o arquivo: grava null e segue.
- *   7. Valida enums, grava no Supabase (REST, service_role key) — INSERT para
+ *   7. Gera o EMBEDDING do anúncio (API de embeddings do Gemini) a partir de
+ *      transcrição + hook + mecanismo + resumo visual — é o que alimenta a
+ *      busca semântica ("por ideia") do front. Falha no embedding NUNCA
+ *      derruba o arquivo: grava null e o backfill completa depois.
+ *   8. Valida enums, grava no Supabase (REST, service_role key) — INSERT para
  *      arquivo novo, UPDATE quando já existe registro de falha (reprocesso) —
  *      e move o arquivo para Processados/YYYY-MM.
- *   8. Se sobrar tempo na rodada, roda os BACKFILLS OPORTUNISTAS em lotes
+ *   9. Se sobrar tempo na rodada, roda os BACKFILLS OPORTUNISTAS em lotes
  *      pequenos: (a) miniaturas (thumb_base64 null — só Drive API, sem
- *      Gemini) e (b) estruturas de roteiro (estrutura_roteiro null — chamada
- *      só de texto ao Gemini). Cada fase é isolada por try/catch: falha de
- *      backfill nunca afeta o processamento do Inbox. Ao longo das rodadas
- *      do trigger, todo o acervo converge sem intervenção manual.
+ *      Gemini), (b) estruturas de roteiro (estrutura_roteiro null — chamada
+ *      só de texto ao Gemini) e (c) embeddings (embedding null — chamada à
+ *      API de embeddings, cota separada da de generateContent). Cada fase é
+ *      isolada por try/catch: falha de backfill nunca afeta o processamento
+ *      do Inbox. Ao longo das rodadas do trigger, todo o acervo converge sem
+ *      intervenção manual.
  *
- * backfillThumbnails() e backfillEstruturas() continuam disponíveis para
- * execução manual (lotes maiores, útil para acelerar), mas não são mais
- * obrigatórias: o trigger completa as pendências sozinho.
+ * backfillThumbnails(), backfillEstruturas() e backfillEmbeddings() continuam
+ * disponíveis para execução manual (lotes maiores, útil para acelerar), mas
+ * não são mais obrigatórias: o trigger completa as pendências sozinho.
  *
  * Configuração — Script Properties (Configurações do projeto → Propriedades):
  *   GEMINI_API_KEY        chave da API Gemini (Google AI Studio)
@@ -54,6 +60,10 @@
 
 var GEMINI_MODEL_PADRAO = 'gemini-flash-latest'; // alias sempre apontando para o flash atual;
                                                  // sobrescrevível pela Script Property GEMINI_MODEL
+var GEMINI_EMBED_MODEL = 'text-embedding-004';   // modelo de embeddings (768 dimensões) — precisa
+                                                 // ser o MESMO usado na Edge Function busca-semantica
+var MAX_EMBED_TEXT_CHARS = 8000;                 // trunca o texto composto antes do embedContent
+                                                 // (margem segura para o limite de tokens do modelo)
 var GEMINI_BASE = 'https://generativelanguage.googleapis.com';
 var MAX_FILE_BYTES = 50 * 1024 * 1024; // 50 MB (limite também do UrlFetchApp)
 var TIME_BUDGET_MS = 5 * 60 * 1000;    // para o script antes do limite de execução;
@@ -68,6 +78,8 @@ var MAX_THUMB_BASE64_CHARS = 500 * 1000; // miniatura em base64 acima disso → 
 // das rodadas sucessivas (a cada 30 min).
 var BACKFILL_AUTO_LOTE_THUMBS = 10;      // miniaturas por rodada (sem Gemini)
 var BACKFILL_AUTO_LOTE_ESTRUTURAS = 5;   // estruturas por rodada (1 chamada Gemini cada)
+var BACKFILL_AUTO_LOTE_EMBEDDINGS = 10;  // embeddings por rodada (1 chamada à API de
+                                         // embeddings cada — cota separada e generosa)
 var BACKFILL_AUTO_MIN_RESTANTE_MS = 60 * 1000; // margem de segurança: só inicia uma
                                                // fase de backfill com pelo menos
                                                // isso sobrando do orçamento
@@ -309,6 +321,19 @@ function rodarBackfillsOportunistas_(cfg, inicio, cotaEsgotada) {
   } catch (e) {
     console.error('Backfill de estruturas falhou (não afeta o Inbox): ' + e.message);
   }
+
+  // Fase (c): embeddings pendentes — chamadas à API de embeddings do Gemini.
+  // Roda mesmo com a cota de generateContent esgotada: a cota de embedContent
+  // é SEPARADA (e bem mais generosa); um 429 aqui é tratado dentro da fase.
+  try {
+    if (prazo - Date.now() < BACKFILL_AUTO_MIN_RESTANTE_MS) {
+      Logger.log('Backfill de embeddings: sem tempo restante nesta rodada; fica para a próxima.');
+    } else {
+      executarBackfillEmbeddings_(cfg, prazo, BACKFILL_AUTO_LOTE_EMBEDDINGS);
+    }
+  } catch (e) {
+    console.error('Backfill de embeddings falhou (não afeta o Inbox): ' + e.message);
+  }
 }
 
 /**
@@ -382,6 +407,11 @@ function processarArquivo_(cfg, file, mediaType, mime) {
 
   var registro = montarRegistroBase_(file, mediaType, 'ok', convencao);
   aplicarClassificacao_(registro, classificacao, mediaType);
+  // Embedding para a busca semântica. Tolerante: falha (inclusive 429) grava
+  // null e segue — o backfill oportunista completa nas próximas rodadas.
+  // Entra tanto no INSERT quanto no PATCH de reprocesso (atualizarNoSupabase_
+  // não o exclui do payload).
+  registro.embedding = gerarEmbeddingSeguro_(cfg, registro);
   salvarNoSupabase_(cfg, registro, existente);
   moverParaProcessados_(cfg, file);
   Logger.log('OK: %s', fileName);
@@ -1079,6 +1109,186 @@ function patchEstruturaRoteiro_(cfg, id, estrutura) {
     });
   if (res.getResponseCode() >= 300) {
     throw new Error('Supabase PATCH (backfill estruturas) falhou (' + res.getResponseCode() + '): ' + res.getContentText());
+  }
+}
+
+// ---------------------------------------------------------------------------
+// Embeddings para a busca semântica (migration 004)
+// ---------------------------------------------------------------------------
+
+/**
+ * Compõe o texto que representa o anúncio para o embedding: transcrição +
+ * hook + mecanismo/promessa + resumo visual (os mesmos campos da busca FTS,
+ * menos a anotação manual — o embedding descreve o ANÚNCIO, não a opinião
+ * sobre ele). Trunca em MAX_EMBED_TEXT_CHARS. Retorna null se não houver
+ * nenhum texto (aí não faz sentido gerar embedding).
+ */
+function montarTextoEmbedding_(linha) {
+  var partes = [linha.transcricao, linha.hook_3s, linha.mecanismo_promessa, linha.resumo_visual]
+    .map(normalizarTexto_)
+    .filter(function (p) { return p !== null; });
+  if (partes.length === 0) return null;
+  return partes.join('\n\n').slice(0, MAX_EMBED_TEXT_CHARS);
+}
+
+/**
+ * Chama a API de embeddings do Gemini (embedContent) para um texto e retorna
+ * o vetor de 768 floats já serializado como string JSON ("[0.1,...]") —
+ * o formato que o PostgREST aceita para colunas vector —, ou null se a
+ * resposta vier sem valores. Erros HTTP
+ * sobem como exceção (com cotaEsgotada=true no caso de 429), para o chamador
+ * decidir — mesmo contrato de gerarEstruturaRoteiro_.
+ */
+function gerarEmbedding_(cfg, texto) {
+  var res = UrlFetchApp.fetch(
+    GEMINI_BASE + '/v1beta/models/' + GEMINI_EMBED_MODEL + ':embedContent', {
+      method: 'post',
+      contentType: 'application/json',
+      headers: { 'x-goog-api-key': cfg.GEMINI_API_KEY }, // chave no header, nunca na URL
+      payload: JSON.stringify({ content: { parts: [{ text: texto }] } }),
+      muteHttpExceptions: true
+    });
+  if (res.getResponseCode() >= 300) {
+    lancarErroGemini_('embedContent', res);
+  }
+  var body = JSON.parse(res.getContentText());
+  var valores = body && body.embedding && body.embedding.values;
+  if (!valores || !valores.length) return null;
+  // O PostgREST aceita a representação textual do vetor ("[0.1,0.2,...]");
+  // JSON.stringify do array de floats produz exatamente esse formato.
+  return JSON.stringify(valores);
+}
+
+/**
+ * Versão TOLERANTE para a ingestão: falha de embedding NUNCA derruba o
+ * arquivo. Num 429 (raro: a cota de embedContent é separada da de
+ * generateContent e bem mais generosa), espera 20 s e tenta 1 vez de novo —
+ * o mesmo padrão do resto do script; persistindo o erro, retorna null e o
+ * backfill oportunista completa nas próximas rodadas.
+ */
+function gerarEmbeddingSeguro_(cfg, linha) {
+  var texto = montarTextoEmbedding_(linha);
+  if (!texto) return null;
+  try {
+    return gerarEmbedding_(cfg, texto);
+  } catch (e) {
+    if (e && e.cotaEsgotada) {
+      Logger.log('Cota de embeddings atingida (429); aguardando %s s para uma única retentativa.',
+        String(ESPERA_COTA_MS / 1000));
+      Utilities.sleep(ESPERA_COTA_MS);
+      try {
+        return gerarEmbedding_(cfg, texto);
+      } catch (e2) {
+        Logger.log('Embedding falhou de novo (seguindo com null): %s', e2.message);
+        return null;
+      }
+    }
+    Logger.log('Embedding falhou (seguindo com null): %s', e.message);
+    return null;
+  }
+}
+
+/**
+ * Preenche embedding dos registros gravados ANTES da migration 004
+ * (supabase/migrations/004_busca_semantica.sql). Execução MANUAL, para
+ * acelerar um acervo grande (lote de até 200 por rodada); o trigger de 30 min
+ * já faz o mesmo trabalho sozinho, em lotes pequenos, via backfill
+ * oportunista. Se não der tempo para tudo, rode de novo — ele continua de
+ * onde parou.
+ */
+function backfillEmbeddings() {
+  executarBackfillEmbeddings_(getConfig_(), Date.now() + BACKFILL_TIME_BUDGET_MS, 200);
+}
+
+/**
+ * Núcleo do backfill de embeddings — compartilhado entre a execução manual
+ * (backfillEmbeddings) e a fase oportunista do trigger (processInbox).
+ *
+ * Usa os textos já gravados no Supabase (sem upload de arquivo): uma chamada
+ * embedContent por registro. Cota esgotada (429): espera 20 s e tenta 1 vez
+ * de novo; se continuar esgotada, encerra graciosamente — os registros
+ * restantes entram na próxima rodada. Para também quando o relógio passa de
+ * `prazo`.
+ */
+function executarBackfillEmbeddings_(cfg, prazo, limite) {
+  var res = UrlFetchApp.fetch(
+    cfg.SUPABASE_URL + '/rest/v1/ads' +
+    '?select=id,file_name,transcricao,hook_3s,mecanismo_promessa,resumo_visual' +
+    '&embedding=is.null&transcricao=not.is.null&processing_status=eq.ok&limit=' + String(limite), {
+      headers: supabaseHeaders_(cfg),
+      muteHttpExceptions: true
+    });
+  if (res.getResponseCode() >= 300) {
+    throw new Error('Supabase GET (backfill embeddings) falhou (' + res.getResponseCode() + '): ' + res.getContentText());
+  }
+  var linhas = JSON.parse(res.getContentText());
+  if (linhas.length === 0) {
+    Logger.log('Backfill de embeddings: nenhuma pendência.');
+    return;
+  }
+
+  var atualizados = 0;
+  var semEmbedding = 0;
+  var i = 0;
+  for (; i < linhas.length; i++) {
+    if (Date.now() > prazo) {
+      Logger.log('Backfill de embeddings: orçamento de tempo esgotado; o restante fica para a próxima rodada.');
+      break;
+    }
+    var linha = linhas[i];
+    var texto = montarTextoEmbedding_(linha);
+    if (!texto) {
+      semEmbedding++;
+      continue;
+    }
+    var embedding = null;
+    try {
+      embedding = gerarEmbedding_(cfg, texto);
+    } catch (e) {
+      if (e && e.cotaEsgotada) {
+        Logger.log('Cota de embeddings atingida (429); aguardando %s s para uma única retentativa.',
+          String(ESPERA_COTA_MS / 1000));
+        Utilities.sleep(ESPERA_COTA_MS);
+        try {
+          embedding = gerarEmbedding_(cfg, texto);
+        } catch (e2) {
+          if (e2 && e2.cotaEsgotada) {
+            Logger.log('Cota de embeddings continua esgotada — encerrando o backfill; o restante fica para a próxima rodada.');
+            break;
+          }
+          Logger.log('Backfill: embedding falhou para "%s": %s', String(linha.file_name), e2.message);
+        }
+      } else {
+        Logger.log('Backfill: embedding falhou para "%s": %s', String(linha.file_name), e.message);
+      }
+    }
+    if (!embedding) {
+      semEmbedding++;
+      continue;
+    }
+    patchEmbedding_(cfg, linha.id, embedding);
+    atualizados++;
+  }
+
+  var restantes = (linhas.length - i) + semEmbedding;
+  Logger.log('Backfill de embeddings: %s atualizados, %s sem embedding gerado, %s restantes neste lote (lote de %s).',
+    String(atualizados), String(semEmbedding), String(restantes), String(linhas.length));
+}
+
+/** PATCH de embedding de uma linha (por id). */
+function patchEmbedding_(cfg, id, embedding) {
+  var headers = supabaseHeaders_(cfg);
+  headers.Prefer = 'return=minimal';
+  var res = UrlFetchApp.fetch(
+    cfg.SUPABASE_URL + '/rest/v1/ads?id=eq.' + encodeURIComponent(id), {
+      method: 'patch',
+      contentType: 'application/json',
+      headers: headers,
+      payload: JSON.stringify({ embedding: embedding }),
+      muteHttpExceptions: true
+    });
+  if (res.getResponseCode() >= 300) {
+    throw new Error('Supabase PATCH (backfill embeddings) falhou (' + res.getResponseCode() + '): ' + res.getContentText());
   }
 }
 
