@@ -1,4 +1,4 @@
-# Front-end — Swipe File
+# Front-end — Swipe File MEVBrasil
 
 App React + Vite, estático (sem backend próprio): fala direto com o Supabase
 usando a `anon key` + login do usuário único.

@@ -1,6 +1,6 @@
 /**
  * ============================================================================
- * Swipe File Visual de Anúncios — Ingestão via Google Apps Script
+ * Swipe File MEVBrasil — Ingestão via Google Apps Script
  * ============================================================================
  *
  * Fluxo (executado a cada 30 min pelo trigger):

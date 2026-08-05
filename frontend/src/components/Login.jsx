@@ -29,7 +29,7 @@ export default function Login() {
   return (
     <div className="login-wrap">
       <form className="login-card" onSubmit={entrar}>
-        <h1>Swipe File — MEV</h1>
+        <h1>Swipe File MEVBrasil</h1>
         <p className="login-sub">Acesso restrito</p>
         <label>
           E-mail

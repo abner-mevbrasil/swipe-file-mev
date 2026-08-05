@@ -1,4 +1,4 @@
-# Apps Script — Ingestão do Swipe File
+# Apps Script — Ingestão do Swipe File MEVBrasil
 
 Este script roda dentro da sua conta Google, vigia a pasta `Swipe File/Inbox`
 a cada 30 minutos, manda cada vídeo/imagem para o Gemini (transcrição +
