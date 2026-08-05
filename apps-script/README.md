@@ -59,6 +59,17 @@ Dica: `gemini-flash-lite-latest` costuma ter um free tier maior (mais
 requisições por minuto e por dia) que o flash cheio — é uma boa opção para
 quem processa lotes grandes sem billing ativado e está esbarrando na cota.
 
+### Propriedade opcional: `EMBEDDING_MODEL`
+
+Mesmo padrão da `GEMINI_MODEL`, mas para o modelo de **embeddings** da busca
+semântica. Se a propriedade não existir, vale o padrão definido no topo do
+`Code.gs` (`EMBEDDING_MODEL_PADRAO`, hoje `gemini-embedding-001` — o modelo
+de embeddings anterior foi aposentado pelo Google em janeiro de 2026).
+
+⚠️ Se trocar o modelo aqui, troque TAMBÉM na Edge Function `busca-semantica`
+(secret `EMBEDDING_MODEL`) e regenere os embeddings existentes: vetores de
+modelos diferentes não vivem no mesmo espaço e a busca perde o sentido.
+
 ## 4. Autorizar os escopos
 
 1. No editor, selecione a função `processInbox` no menu suspenso da barra
@@ -164,7 +175,8 @@ Detalhes:
 ## Backfill de embeddings (`backfillEmbeddings`)
 
 Na ingestão, o script também gera o **embedding** do anúncio (API de
-embeddings do Gemini, 768 dimensões) a partir de transcrição + hook +
+embeddings do Gemini, modelo `gemini-embedding-001` truncado para 768
+dimensões via `outputDimensionality`) a partir de transcrição + hook +
 mecanismo + resumo visual — é o que alimenta a busca semântica ("Por ideia")
 do front. Registros gravados **antes** da migration
 `004_busca_semantica.sql` ficaram sem essa coluna preenchida.

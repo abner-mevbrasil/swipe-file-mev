@@ -48,6 +48,10 @@
  *   FOLDER_FALHAS_ID      ID da pasta "Swipe File/Falhas"
  *   GEMINI_MODEL          (opcional) nome do modelo Gemini; sem ela, vale o
  *                         padrão definido em GEMINI_MODEL_PADRAO abaixo
+ *   EMBEDDING_MODEL       (opcional) nome do modelo de embeddings; sem ela,
+ *                         vale o padrão definido em EMBEDDING_MODEL_PADRAO
+ *                         abaixo. Precisa ser o MESMO da Edge Function
+ *                         busca-semantica (mesmo espaço vetorial)
  *
  * Nenhuma chave fica no código. Logs via Logger/console (visíveis em
  * "Execuções" e no Cloud Logging/Stackdriver).
@@ -60,8 +64,13 @@
 
 var GEMINI_MODEL_PADRAO = 'gemini-flash-latest'; // alias sempre apontando para o flash atual;
                                                  // sobrescrevível pela Script Property GEMINI_MODEL
-var GEMINI_EMBED_MODEL = 'text-embedding-004';   // modelo de embeddings (768 dimensões) — precisa
-                                                 // ser o MESMO usado na Edge Function busca-semantica
+var EMBEDDING_MODEL_PADRAO = 'gemini-embedding-001'; // modelo de embeddings (o modelo anterior foi
+                                                      // aposentado pelo Google em jan/2026);
+                                                      // sobrescrevível pela Script Property
+                                                      // EMBEDDING_MODEL — precisa ser o MESMO usado na
+                                                      // Edge Function busca-semantica
+var EMBEDDING_DIMENSOES = 768;                   // outputDimensionality pedido ao modelo — precisa
+                                                 // bater com a coluna vector(768) da migration 004
 var MAX_EMBED_TEXT_CHARS = 8000;                 // trunca o texto composto antes do embedContent
                                                  // (margem segura para o limite de tokens do modelo)
 var GEMINI_BASE = 'https://generativelanguage.googleapis.com';
@@ -202,8 +211,9 @@ function getConfig_() {
       '. Configure em Configurações do projeto → Propriedades do script.');
   }
   cfg.SUPABASE_URL = cfg.SUPABASE_URL.replace(/\/+$/, '');
-  // Propriedade OPCIONAL: permite trocar o modelo sem editar o código.
+  // Propriedades OPCIONAIS: permitem trocar os modelos sem editar o código.
   cfg.GEMINI_MODEL = props.getProperty('GEMINI_MODEL') || GEMINI_MODEL_PADRAO;
+  cfg.EMBEDDING_MODEL = props.getProperty('EMBEDDING_MODEL') || EMBEDDING_MODEL_PADRAO;
   return cfg;
 }
 
@@ -1141,11 +1151,17 @@ function montarTextoEmbedding_(linha) {
  */
 function gerarEmbedding_(cfg, texto) {
   var res = UrlFetchApp.fetch(
-    GEMINI_BASE + '/v1beta/models/' + GEMINI_EMBED_MODEL + ':embedContent', {
+    GEMINI_BASE + '/v1beta/models/' + cfg.EMBEDDING_MODEL + ':embedContent', {
       method: 'post',
       contentType: 'application/json',
       headers: { 'x-goog-api-key': cfg.GEMINI_API_KEY }, // chave no header, nunca na URL
-      payload: JSON.stringify({ content: { parts: [{ text: texto }] } }),
+      payload: JSON.stringify({
+        content: { parts: [{ text: texto }] },
+        // Trunca o vetor nativo (3072 dims no gemini-embedding-001) para as
+        // 768 dimensões da coluna vector(768) — Matryoshka Representation
+        // Learning preserva a informação nas primeiras dimensões.
+        outputDimensionality: EMBEDDING_DIMENSOES
+      }),
       muteHttpExceptions: true
     });
   if (res.getResponseCode() >= 300) {
@@ -1154,9 +1170,29 @@ function gerarEmbedding_(cfg, texto) {
   var body = JSON.parse(res.getContentText());
   var valores = body && body.embedding && body.embedding.values;
   if (!valores || !valores.length) return null;
+  // Com outputDimensionality < 3072 o gemini-embedding-001 NÃO devolve o vetor
+  // normalizado (só o de 3072 dims vem com norma 1) — a documentação manda
+  // re-normalizar vetores truncados. A distância de cosseno do pgvector não
+  // exige norma 1, mas normalizamos mesmo assim, seguindo a recomendação da
+  // doc, e a Edge Function busca-semantica faz o MESMO com a consulta.
+  valores = normalizarL2_(valores);
   // O PostgREST aceita a representação textual do vetor ("[0.1,0.2,...]");
   // JSON.stringify do array de floats produz exatamente esse formato.
   return JSON.stringify(valores);
+}
+
+/**
+ * Normalização L2: divide cada componente pela norma do vetor (norma 1 no
+ * resultado). Vetor de norma zero volta como está — não há o que normalizar.
+ */
+function normalizarL2_(valores) {
+  var somaQuadrados = 0;
+  for (var i = 0; i < valores.length; i++) {
+    somaQuadrados += valores[i] * valores[i];
+  }
+  var norma = Math.sqrt(somaQuadrados);
+  if (norma === 0) return valores;
+  return valores.map(function (v) { return v / norma; });
 }
 
 /**
