@@ -1,8 +1,13 @@
 // ============================================================================
 // Edge Function: busca-semantica
 // ============================================================================
-// Recebe POST { q: string }, gera o embedding da consulta na API do Gemini e
-// devolve os anúncios mais próximos via RPC match_ads (migration 004).
+// Recebe POST { q: string, min_similarity?: number }, gera o embedding da
+// consulta na API do Gemini e devolve os anúncios mais próximos via RPC
+// match_ads (migrations 004/005), cada um com sua `similarity` (similaridade
+// de cosseno, 0–1) — o front usa esse número para o corte de relevância e o
+// badge de "% afim". O `min_similarity` opcional é só repassado à RPC (piso
+// absoluto no banco); o padrão 0 mantém o ajuste do corte no front-end, sem
+// precisar de redeploy desta função para calibrar.
 //
 // Segurança:
 //   - JWT obrigatório: a verificação nativa do Supabase (verify_jwt = true,
@@ -79,9 +84,17 @@ Deno.serve(async (req: Request) => {
   }
 
   let q = '';
+  // Piso absoluto de similaridade aplicado NO BANCO (parâmetro min_similarity
+  // da RPC). Opcional; 0 = sem piso. O corte fino (relativo ao melhor
+  // resultado) fica no front-end, então calibrar não exige redeploy daqui.
+  let minSimilarity = 0;
   try {
     const body = await req.json();
     q = typeof body?.q === 'string' ? body.q.trim() : '';
+    if (typeof body?.min_similarity === 'number' && Number.isFinite(body.min_similarity)) {
+      // Similaridade de cosseno vive em [-1, 1]; clamp evita valores absurdos.
+      minSimilarity = Math.min(1, Math.max(-1, body.min_similarity));
+    }
   } catch {
     return json({ error: 'Corpo inválido: envie JSON { q: string }.' }, 400);
   }
@@ -133,13 +146,15 @@ Deno.serve(async (req: Request) => {
   const { data, error } = await supabase.rpc('match_ads', {
     query_embedding: queryEmbedding,
     match_count: 24,
+    min_similarity: minSimilarity,
   });
   if (error) {
     return json({ error: `match_ads falhou: ${error.message}` }, 500);
   }
 
   // Remove colunas pesadas/inúteis para o front (o embedding tem 768 floats
-  // por linha e o fts é interno do Postgres).
+  // por linha e o fts é interno do Postgres). A `similarity` (migration 005)
+  // passa adiante: o front usa para o corte de relevância e o badge "% afim".
   const ads = (data ?? []).map((linha: Record<string, unknown>) => {
     const { embedding: _e, fts: _f, ...resto } = linha;
     return resto;

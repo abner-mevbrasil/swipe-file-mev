@@ -43,10 +43,17 @@ function primeirasPalavras(texto, n = 12) {
   return palavras.length > n ? `${corte}…` : corte;
 }
 
-/** Card da galeria: thumbnail + badges + começo do hook. */
-export default function AdCard({ ad, onClick }) {
+/**
+ * Card da galeria: thumbnail + badges + começo do hook.
+ * `mostrarAfinidade` (busca "Por ideia"): exibe um badge discreto com a
+ * similaridade de cosseno do resultado em percentual, ex.: "87% afim".
+ */
+export default function AdCard({ ad, onClick, mostrarAfinidade = false }) {
   const proprio = ad.origem === 'proprio';
   const hook = primeirasPalavras(ad.hook_3s);
+  const afinidade = mostrarAfinidade && typeof ad.similarity === 'number'
+    ? Math.round(ad.similarity * 100)
+    : null;
 
   return (
     <article className="card" onClick={onClick} tabIndex={0}
@@ -60,6 +67,11 @@ export default function AdCard({ ad, onClick }) {
       </div>
       <div className="card-body">
         <div className="card-badges">
+          {afinidade !== null && (
+            <span className="badge badge-afinidade" title="Afinidade com a ideia buscada (similaridade)">
+              {afinidade}% afim
+            </span>
+          )}
           {ad.funil && <span className="badge badge-funil">{labelDe(FUNIL, ad.funil)}</span>}
           {ad.formato && <span className="badge badge-formato">{labelDe(FORMATO, ad.formato)}</span>}
           {proprio && ad.status_performance && (

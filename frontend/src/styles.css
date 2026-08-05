@@ -291,6 +291,8 @@ main { padding: 14px 20px 40px; max-width: 1600px; margin: 0 auto; }
 .badge-perf-inconclusivo { background: #f0f0f0; color: var(--texto-suave); border-color: transparent; }
 .badge-sem-anotacao { background: var(--alerta-fundo); color: var(--alerta-texto); border-color: #f0d9a8; }
 .badge-status-erro { background: #fdecea; color: var(--perigo); border-color: #f5c6c0; }
+/* "% afim" — afinidade do resultado na busca por ideia (discreto, tom neutro-azulado). */
+.badge-afinidade { background: #eef2fa; color: #3d5a99; border-color: transparent; font-variant-numeric: tabular-nums; }
 .badge-bloco { display: block; text-align: center; margin-bottom: 10px; }
 
 .card-body { padding: 8px 10px 10px; }

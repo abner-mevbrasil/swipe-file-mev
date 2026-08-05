@@ -20,6 +20,40 @@ const FILTROS = [
 
 const FILTROS_VAZIOS = Object.fromEntries(FILTROS.map((f) => [f.campo, '']));
 
+// ---------------------------------------------------------------------------
+// Corte de relevância da busca "Por ideia"
+// ---------------------------------------------------------------------------
+// A RPC match_ads é KNN: sempre devolve os N vizinhos mais próximos, mesmo os
+// pouco relacionados — sem corte, qualquer consulta traria o acervo inteiro.
+// Mantemos só resultados com:
+//   similarity >= max(CORTE_SIMILARIDADE_MINIMA, melhor * CORTE_FRACAO_DO_MELHOR)
+// ou seja, um piso ABSOLUTO combinado com um corte RELATIVO ao melhor resultado
+// da consulta (se o melhor tem 0.62, exigimos >= 0.62 * fração dos demais).
+//
+// Calibração (valores iniciais para vetores normalizados do modelo de
+// embeddings atual, 768d): resultados demais/pouco relacionados → SUBA o piso
+// (ex.: 0.45 ou 0.5) ou a fração (ex.: 0.9); resultados de menos → desça.
+// É só editar aqui e fazer deploy do front — banco e Edge Function não mudam.
+const CORTE_SIMILARIDADE_MINIMA = 0.4; // piso absoluto (FLOOR)
+const CORTE_FRACAO_DO_MELHOR = 0.85; // corte relativo ao melhor resultado (RATIO)
+
+/**
+ * Aplica o corte de relevância sobre a lista devolvida pela Edge Function.
+ * Se os resultados ainda não trazem `similarity` (Edge Function antiga, antes
+ * da migration 005), devolve a lista intacta — sem corte é o comportamento
+ * antigo, melhor do que esconder tudo.
+ * (Exportada para permitir teste isolado da regra de corte.)
+ */
+export function aplicarCorteRelevancia(lista) {
+  const similaridades = lista
+    .map((ad) => ad.similarity)
+    .filter((s) => typeof s === 'number' && Number.isFinite(s));
+  if (similaridades.length === 0) return lista;
+  const melhor = Math.max(...similaridades);
+  const corte = Math.max(CORTE_SIMILARIDADE_MINIMA, melhor * CORTE_FRACAO_DO_MELHOR);
+  return lista.filter((ad) => typeof ad.similarity === 'number' && ad.similarity >= corte);
+}
+
 /**
  * Galeria (home): grid de cards com filtros combináveis, ordenação e busca em
  * dois modos — "Exata" (full-text/FTS, palavras literais) e "Por ideia"
@@ -44,18 +78,21 @@ export default function Galeria() {
 
     /**
      * Modo "Por ideia": a Edge Function devolve os ~24 anúncios mais próximos
-     * da ideia descrita, já em ordem de relevância. Os filtros são aplicados
-     * AQUI, client-side, sobre esse conjunto pequeno — é o comportamento
-     * correto mais simples (filtrar no banco ANTES do ranking exigiria passar
-     * cada filtro para a RPC; sem valor para um acervo de usuário único).
-     * A ordenação também fica pela relevância, não pelo select "Ordenar".
+     * da ideia descrita, já em ordem de relevância e cada um com `similarity`
+     * (similaridade de cosseno). Aplicamos o corte de relevância (constantes
+     * acima) para mostrar só o que é genuinamente relacionado, e depois os
+     * filtros — tudo AQUI, client-side, sobre esse conjunto pequeno — é o
+     * comportamento correto mais simples (filtrar no banco ANTES do ranking
+     * exigiria passar cada filtro para a RPC; sem valor para um acervo de
+     * usuário único). A ordenação também fica pela relevância, não pelo
+     * select "Ordenar".
      */
     async function buscarPorIdeia() {
       const { data, error } = await supabase.functions.invoke('busca-semantica', {
         body: { q: busca.trim() },
       });
       if (error) throw new Error(error.message);
-      let lista = data?.ads ?? [];
+      let lista = aplicarCorteRelevancia(data?.ads ?? []);
       for (const { campo } of FILTROS) {
         if (filtros[campo]) lista = lista.filter((ad) => String(ad[campo]) === filtros[campo]);
       }
@@ -205,7 +242,12 @@ export default function Galeria() {
           <p className="contagem">{ads.length} anúncio{ads.length !== 1 ? 's' : ''}</p>
           <div className="grid">
             {ads.map((ad) => (
-              <AdCard key={ad.id} ad={ad} onClick={() => setSelecionado(ad)} />
+              <AdCard
+                key={ad.id}
+                ad={ad}
+                mostrarAfinidade={buscaSemantica}
+                onClick={() => setSelecionado(ad)}
+              />
             ))}
           </div>
         </>
