@@ -1,0 +1,51 @@
+# ============================================================================
+# Migrations automáticas no Supabase
+# ============================================================================
+# Em cada push na main que toque supabase/migrations/**, aplica no banco as
+# migrations ainda não aplicadas (controle na tabela public._migrations).
+#
+# Requer o secret SUPABASE_DB_URL (connection string URI do Postgres do
+# Supabase — veja a seção "Automação" do README na raiz). SEM o secret, o
+# workflow termina em verde com um aviso e nada é aplicado — as migrations
+# continuam podendo ser coladas manualmente no SQL Editor.
+# ============================================================================
+
+name: Aplicar migrations no Supabase
+
+on:
+  push:
+    branches:
+      - main
+    paths:
+      - 'supabase/migrations/**'
+  workflow_dispatch:
+
+# Dois pushes seguidos não podem correr em paralelo contra o mesmo banco:
+# o segundo espera o primeiro terminar (sem cancelar — migration interrompida
+# no meio é pior que atraso).
+concurrency:
+  group: supabase-migrations
+  cancel-in-progress: false
+
+jobs:
+  aplicar:
+    name: Aplicar migrations pendentes
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Aplicar migrations (ou avisar que o secret falta)
+        env:
+          SUPABASE_DB_URL: ${{ secrets.SUPABASE_DB_URL }}
+        run: |
+          if [ -z "${SUPABASE_DB_URL}" ]; then
+            echo "::notice title=Migrations não aplicadas::Secret SUPABASE_DB_URL não configurado — migrations não aplicadas automaticamente. Configure em Settings → Secrets and variables → Actions (veja a seção 'Automação' do README) ou aplique manualmente no SQL Editor do Supabase."
+            exit 0
+          fi
+          # ubuntu-latest já traz o psql; garante caso a imagem mude.
+          if ! command -v psql >/dev/null 2>&1; then
+            sudo apt-get update -qq && sudo apt-get install -y -qq postgresql-client
+          fi
+          bash .github/scripts/apply_migrations.sh

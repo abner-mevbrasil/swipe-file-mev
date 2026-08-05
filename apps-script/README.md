@@ -99,11 +99,17 @@ Drive não funciona como `<img>` porque o navegador bloqueia cookies
 third-party). Registros gravados **antes** da migration
 `002_thumbnails.sql` ficaram sem essa coluna preenchida.
 
-Para preenchê-los:
+> **Não é mais obrigatório rodar à mão**: o próprio trigger de 30 minutos,
+> depois de processar o Inbox, completa as miniaturas pendentes em lotes
+> pequenos (backfill oportunista). A função manual continua útil para
+> acelerar um acervo grande.
 
-1. Aplique a migration `supabase/migrations/002_thumbnails.sql` no SQL Editor.
+Para preenchê-los manualmente (opcional):
+
+1. Aplique a migration `supabase/migrations/002_thumbnails.sql` no SQL Editor
+   (ou deixe o workflow de migrations aplicar — veja o README na raiz).
 2. No editor do Apps Script, selecione a função `backfillThumbnails` e clique
-   em **Executar** (uma única vez).
+   em **Executar**.
 
 Detalhes:
 
@@ -126,10 +132,16 @@ público) trocado por placeholders descritivos entre colchetes, ex.:
 [CTA com urgência]`. Registros gravados **antes** da migration
 `003_estrutura_roteiro.sql` ficaram sem essa coluna preenchida.
 
-Para preenchê-los:
+> **Não é mais obrigatório rodar à mão**: o próprio trigger de 30 minutos,
+> depois de processar o Inbox, completa as estruturas pendentes em lotes
+> pequenos (backfill oportunista, com o mesmo tratamento de cota). A função
+> manual continua útil para acelerar um acervo grande.
+
+Para preenchê-los manualmente (opcional):
 
 1. Aplique a migration `supabase/migrations/003_estrutura_roteiro.sql` no
-   SQL Editor.
+   SQL Editor (ou deixe o workflow de migrations aplicar — veja o README na
+   raiz).
 2. No editor do Apps Script, selecione a função `backfillEstruturas` e clique
    em **Executar**.
 

@@ -22,11 +22,16 @@
  *   7. Valida enums, grava no Supabase (REST, service_role key) — INSERT para
  *      arquivo novo, UPDATE quando já existe registro de falha (reprocesso) —
  *      e move o arquivo para Processados/YYYY-MM.
+ *   8. Se sobrar tempo na rodada, roda os BACKFILLS OPORTUNISTAS em lotes
+ *      pequenos: (a) miniaturas (thumb_base64 null — só Drive API, sem
+ *      Gemini) e (b) estruturas de roteiro (estrutura_roteiro null — chamada
+ *      só de texto ao Gemini). Cada fase é isolada por try/catch: falha de
+ *      backfill nunca afeta o processamento do Inbox. Ao longo das rodadas
+ *      do trigger, todo o acervo converge sem intervenção manual.
  *
- * Registros anteriores à coluna thumb_base64: rode backfillThumbnails()
- * manualmente UMA vez (veja o README). Registros anteriores à coluna
- * estrutura_roteiro (migration 003): rode backfillEstruturas() — chamada só
- * de texto ao Gemini, sem upload de arquivo.
+ * backfillThumbnails() e backfillEstruturas() continuam disponíveis para
+ * execução manual (lotes maiores, útil para acelerar), mas não são mais
+ * obrigatórias: o trigger completa as pendências sozinho.
  *
  * Configuração — Script Properties (Configurações do projeto → Propriedades):
  *   GEMINI_API_KEY        chave da API Gemini (Google AI Studio)
@@ -57,6 +62,15 @@ var ESPERA_COTA_MS = 20 * 1000;        // espera após um 429 de cota do Gemini 
                                        // da única retentativa (a API pede ~15 s)
 var MAX_THUMB_BASE64_CHARS = 500 * 1000; // miniatura em base64 acima disso → grava null
                                          // (evita inflar a linha e a resposta da API)
+
+// Backfills oportunistas dentro da rodada do trigger: lotes pequenos, para
+// uma única rodada nunca estourar o orçamento de tempo — a convergência vem
+// das rodadas sucessivas (a cada 30 min).
+var BACKFILL_AUTO_LOTE_THUMBS = 10;      // miniaturas por rodada (sem Gemini)
+var BACKFILL_AUTO_LOTE_ESTRUTURAS = 5;   // estruturas por rodada (1 chamada Gemini cada)
+var BACKFILL_AUTO_MIN_RESTANTE_MS = 60 * 1000; // margem de segurança: só inicia uma
+                                               // fase de backfill com pelo menos
+                                               // isso sobrando do orçamento
 
 // Valores válidos dos enums do banco (validação antes do INSERT).
 var ENUMS = {
@@ -204,7 +218,9 @@ function setupTrigger() {
 
 /**
  * Processa a pasta Inbox. É a função chamada pelo trigger — e também a que
- * você roda manualmente para testar.
+ * você roda manualmente para testar. Depois do Inbox, se sobrar tempo na
+ * rodada, executa os backfills oportunistas (miniaturas e estruturas) em
+ * lotes pequenos — veja rodarBackfillsOportunistas_.
  */
 function processInbox() {
   var inicio = Date.now();
@@ -212,6 +228,7 @@ function processInbox() {
   var inbox = DriveApp.getFolderById(cfg.FOLDER_INBOX_ID);
   var files = inbox.getFiles();
   var processados = 0;
+  var cotaEsgotada = false;
 
   while (files.hasNext()) {
     if (Date.now() - inicio > TIME_BUDGET_MS) {
@@ -236,6 +253,7 @@ function processInbox() {
         // A cota se recompõe sozinha (por minuto ou no dia seguinte); o trigger
         // de 30 min retoma de onde parou, sem registrar falha nem mover nada.
         Logger.log('Cota do Gemini esgotada — os arquivos restantes ficam no Inbox e serão processados nas próximas rodadas.');
+        cotaEsgotada = true;
         break;
       }
       processados++;
@@ -246,6 +264,51 @@ function processInbox() {
   }
 
   Logger.log('Rodada concluída. Arquivos processados: %s', String(processados));
+
+  rodarBackfillsOportunistas_(cfg, inicio, cotaEsgotada);
+}
+
+/**
+ * Backfills oportunistas: usa o tempo que sobrou da rodada do trigger para
+ * completar, em lotes pequenos, registros antigos sem thumb_base64 e sem
+ * estrutura_roteiro. Ao longo das rodadas (a cada 30 min) todo o acervo
+ * converge, sem precisar rodar os backfills manuais.
+ *
+ * Garantias:
+ *   - Cada fase é isolada por try/catch: falha de backfill NUNCA afeta o
+ *     processamento do Inbox (que já terminou) nem a outra fase.
+ *   - Só inicia uma fase com pelo menos BACKFILL_AUTO_MIN_RESTANTE_MS
+ *     sobrando do orçamento da rodada (margem de segurança).
+ *   - Se a cota do Gemini já esgotou durante o Inbox, a fase de estruturas
+ *     (que chama o Gemini) nem tenta — seria mais um 429 na certa. A fase de
+ *     miniaturas roda mesmo assim: ela não usa o Gemini.
+ */
+function rodarBackfillsOportunistas_(cfg, inicio, cotaEsgotada) {
+  var prazo = inicio + TIME_BUDGET_MS;
+
+  // Fase (a): miniaturas pendentes — só Drive API, sem Gemini.
+  try {
+    if (prazo - Date.now() < BACKFILL_AUTO_MIN_RESTANTE_MS) {
+      Logger.log('Backfill de miniaturas: sem tempo restante nesta rodada; fica para a próxima.');
+    } else {
+      executarBackfillThumbnails_(cfg, prazo, BACKFILL_AUTO_LOTE_THUMBS);
+    }
+  } catch (e) {
+    console.error('Backfill de miniaturas falhou (não afeta o Inbox): ' + e.message);
+  }
+
+  // Fase (b): estruturas de roteiro pendentes — chamadas só de texto ao Gemini.
+  try {
+    if (cotaEsgotada) {
+      Logger.log('Backfill de estruturas: pulado nesta rodada (cota do Gemini esgotada durante o Inbox).');
+    } else if (prazo - Date.now() < BACKFILL_AUTO_MIN_RESTANTE_MS) {
+      Logger.log('Backfill de estruturas: sem tempo restante nesta rodada; fica para a próxima.');
+    } else {
+      executarBackfillEstruturas_(cfg, prazo, BACKFILL_AUTO_LOTE_ESTRUTURAS);
+    }
+  } catch (e) {
+    console.error('Backfill de estruturas falhou (não afeta o Inbox): ' + e.message);
+  }
 }
 
 /**
@@ -763,43 +826,54 @@ function atualizarNoSupabase_(cfg, registro) {
 }
 
 // ---------------------------------------------------------------------------
-// Backfill de miniaturas (rodar manualmente UMA vez após a migration 002)
+// Backfill de miniaturas
 // ---------------------------------------------------------------------------
 
 var BACKFILL_TIME_BUDGET_MS = 4.5 * 60 * 1000; // margem antes do limite de execução
+                                               // (execução manual dos backfills)
 
 /**
  * Preenche thumb_base64 dos registros gravados ANTES da migration 002
- * (supabase/migrations/002_thumbnails.sql). Rode manualmente no editor do
- * Apps Script, uma única vez, depois de aplicar a migration.
+ * (supabase/migrations/002_thumbnails.sql). Execução MANUAL, para acelerar
+ * um acervo grande (lote de até 200 por rodada); o trigger de 30 min já faz
+ * o mesmo trabalho sozinho, em lotes pequenos, via backfill oportunista.
+ * Se não der tempo para tudo, rode de novo — ele continua de onde parou.
+ */
+function backfillThumbnails() {
+  executarBackfillThumbnails_(getConfig_(), Date.now() + BACKFILL_TIME_BUDGET_MS, 200);
+}
+
+/**
+ * Núcleo do backfill de miniaturas — compartilhado entre a execução manual
+ * (backfillThumbnails) e a fase oportunista do trigger (processInbox).
  *
  * Não chama o Gemini em hipótese alguma: só lê o Supabase (linhas com
  * thumb_base64 null), busca a miniatura de cada arquivo no Drive e faz o
- * PATCH da linha. Respeita um orçamento de ~4,5 min; se não der tempo para
- * tudo, rode de novo — ele continua de onde parou.
+ * PATCH da linha. Para quando o lote acaba ou quando o relógio passa de
+ * `prazo` — o que faltar entra na próxima rodada.
  */
-function backfillThumbnails() {
-  var inicio = Date.now();
-  var cfg = getConfig_();
-
+function executarBackfillThumbnails_(cfg, prazo, limite) {
   var res = UrlFetchApp.fetch(
     cfg.SUPABASE_URL + '/rest/v1/ads' +
-    '?select=id,drive_file_id&thumb_base64=is.null&drive_file_id=not.is.null&limit=200', {
+    '?select=id,drive_file_id&thumb_base64=is.null&drive_file_id=not.is.null&limit=' + String(limite), {
       headers: supabaseHeaders_(cfg),
       muteHttpExceptions: true
     });
   if (res.getResponseCode() >= 300) {
-    throw new Error('Supabase GET (backfill) falhou (' + res.getResponseCode() + '): ' + res.getContentText());
+    throw new Error('Supabase GET (backfill miniaturas) falhou (' + res.getResponseCode() + '): ' + res.getContentText());
   }
   var linhas = JSON.parse(res.getContentText());
-  Logger.log('Backfill: %s registros sem thumb_base64.', String(linhas.length));
+  if (linhas.length === 0) {
+    Logger.log('Backfill de miniaturas: nenhuma pendência.');
+    return;
+  }
 
   var atualizados = 0;
   var semMiniatura = 0;
   var i = 0;
   for (; i < linhas.length; i++) {
-    if (Date.now() - inicio > BACKFILL_TIME_BUDGET_MS) {
-      Logger.log('Backfill: orçamento de tempo esgotado; rode backfillThumbnails() de novo para continuar.');
+    if (Date.now() > prazo) {
+      Logger.log('Backfill de miniaturas: orçamento de tempo esgotado; o restante fica para a próxima rodada.');
       break;
     }
     var linha = linhas[i];
@@ -816,13 +890,11 @@ function backfillThumbnails() {
     }
     patchThumbBase64_(cfg, linha.id, thumb);
     atualizados++;
-    Logger.log('Backfill %s/%s: miniatura gravada (id %s).',
-      String(i + 1), String(linhas.length), linha.id);
   }
 
   var restantes = (linhas.length - i) + semMiniatura;
-  Logger.log('Backfill concluído nesta rodada: %s atualizados, %s sem miniatura disponível, %s ainda com thumb_base64 null.',
-    String(atualizados), String(semMiniatura), String(restantes));
+  Logger.log('Backfill de miniaturas: %s atualizadas, %s sem miniatura disponível, %s restantes neste lote (lote de %s).',
+    String(atualizados), String(semMiniatura), String(restantes), String(linhas.length));
 }
 
 /** PATCH de thumb_base64 de uma linha (por id). */
@@ -843,29 +915,37 @@ function patchThumbBase64_(cfg, id, thumb) {
 }
 
 // ---------------------------------------------------------------------------
-// Backfill da estrutura do roteiro (rodar manualmente após a migration 003)
+// Backfill da estrutura do roteiro
 // ---------------------------------------------------------------------------
 
 /**
  * Preenche estrutura_roteiro dos registros gravados ANTES da migration 003
- * (supabase/migrations/003_estrutura_roteiro.sql). Rode manualmente no editor
- * do Apps Script; se não der tempo para tudo numa execução, rode de novo —
- * ele continua de onde parou.
+ * (supabase/migrations/003_estrutura_roteiro.sql). Execução MANUAL, para
+ * acelerar um acervo grande (lote de até 200 por rodada); o trigger de 30 min
+ * já faz o mesmo trabalho sozinho, em lotes pequenos, via backfill
+ * oportunista. Se não der tempo para tudo, rode de novo — ele continua de
+ * onde parou.
+ */
+function backfillEstruturas() {
+  executarBackfillEstruturas_(getConfig_(), Date.now() + BACKFILL_TIME_BUDGET_MS, 200);
+}
+
+/**
+ * Núcleo do backfill de estruturas — compartilhado entre a execução manual
+ * (backfillEstruturas) e a fase oportunista do trigger (processInbox).
  *
  * Diferente do processInbox, NÃO faz upload de arquivo nenhum: usa a
  * transcrição já gravada no Supabase e faz uma chamada SÓ DE TEXTO ao Gemini
  * pedindo apenas o template do roteiro. Cota esgotada (429): espera 20 s e
- * tenta 1 vez de novo; se continuar esgotada, encerra a rodada — os
- * registros restantes entram na próxima execução manual.
+ * tenta 1 vez de novo; se continuar esgotada, encerra graciosamente — os
+ * registros restantes entram na próxima rodada. Para também quando o relógio
+ * passa de `prazo`.
  */
-function backfillEstruturas() {
-  var inicio = Date.now();
-  var cfg = getConfig_();
-
+function executarBackfillEstruturas_(cfg, prazo, limite) {
   var res = UrlFetchApp.fetch(
     cfg.SUPABASE_URL + '/rest/v1/ads' +
     '?select=id,file_name,media_type,transcricao,formato,estrutura' +
-    '&estrutura_roteiro=is.null&transcricao=not.is.null&processing_status=eq.ok&limit=200', {
+    '&estrutura_roteiro=is.null&transcricao=not.is.null&processing_status=eq.ok&limit=' + String(limite), {
       headers: supabaseHeaders_(cfg),
       muteHttpExceptions: true
     });
@@ -873,14 +953,17 @@ function backfillEstruturas() {
     throw new Error('Supabase GET (backfill estruturas) falhou (' + res.getResponseCode() + '): ' + res.getContentText());
   }
   var linhas = JSON.parse(res.getContentText());
-  Logger.log('Backfill: %s registros sem estrutura_roteiro.', String(linhas.length));
+  if (linhas.length === 0) {
+    Logger.log('Backfill de estruturas: nenhuma pendência.');
+    return;
+  }
 
   var atualizados = 0;
   var semEstrutura = 0;
   var i = 0;
   for (; i < linhas.length; i++) {
-    if (Date.now() - inicio > BACKFILL_TIME_BUDGET_MS) {
-      Logger.log('Backfill: orçamento de tempo esgotado; rode backfillEstruturas() de novo para continuar.');
+    if (Date.now() > prazo) {
+      Logger.log('Backfill de estruturas: orçamento de tempo esgotado; o restante fica para a próxima rodada.');
       break;
     }
     var linha = linhas[i];
@@ -896,7 +979,7 @@ function backfillEstruturas() {
           estrutura = gerarEstruturaRoteiro_(cfg, linha);
         } catch (e2) {
           if (e2 && e2.cotaEsgotada) {
-            Logger.log('Cota do Gemini continua esgotada — encerrando a rodada. Rode backfillEstruturas() mais tarde para continuar.');
+            Logger.log('Cota do Gemini continua esgotada — encerrando o backfill de estruturas; o restante fica para a próxima rodada.');
             break;
           }
           Logger.log('Backfill: Gemini falhou para "%s": %s', String(linha.file_name), e2.message);
@@ -911,13 +994,11 @@ function backfillEstruturas() {
     }
     patchEstruturaRoteiro_(cfg, linha.id, estrutura);
     atualizados++;
-    Logger.log('Backfill %s/%s: estrutura gravada (id %s).',
-      String(i + 1), String(linhas.length), linha.id);
   }
 
   var restantes = (linhas.length - i) + semEstrutura;
-  Logger.log('Backfill concluído nesta rodada: %s atualizados, %s sem estrutura gerada, %s ainda com estrutura_roteiro null.',
-    String(atualizados), String(semEstrutura), String(restantes));
+  Logger.log('Backfill de estruturas: %s atualizadas, %s sem estrutura gerada, %s restantes neste lote (lote de %s).',
+    String(atualizados), String(semEstrutura), String(restantes), String(linhas.length));
 }
 
 /**

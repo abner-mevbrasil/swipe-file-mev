@@ -82,6 +82,50 @@ Siga [`frontend/README.md`](frontend/README.md): rodar local com
 
 Depois, para o dia a dia: [`docs/OPERACAO.md`](docs/OPERACAO.md).
 
+## Automação
+
+### Migrations aplicadas sozinhas no merge
+
+O workflow [`.github/workflows/migrations.yml`](.github/workflows/migrations.yml)
+roda em todo push na `main` que toque `supabase/migrations/**` e aplica no
+banco as migrations ainda não aplicadas (controle na tabela
+`public._migrations`, com detecção de baseline para bancos criados à mão
+antes da automação). Depois de configurado, **merge de PR com migration =
+migration aplicada** — sem colar SQL no editor.
+
+Ele depende de um único secret. Para criar:
+
+1. No Supabase: **Settings → Database → Connection string → URI** e copie a
+   connection string **incluindo a senha** (recomendada a do **pooler em modo
+   session** — é a que funciona de qualquer rede, inclusive dos runners do
+   GitHub).
+2. No GitHub, no repositório: **Settings → Secrets and variables → Actions →
+   New repository secret**.
+3. **Name**: `SUPABASE_DB_URL` · **Value**: a connection string copiada.
+
+Sem o secret, o workflow termina **em verde** com um aviso no log
+("secret não configurado — migrations não aplicadas automaticamente") e você
+segue aplicando as migrations manualmente no SQL Editor, como antes.
+
+### Auto-merge dos PRs
+
+Com **Allow auto-merge** habilitado nas Settings do repositório
+(**Settings → General → Pull Requests → Allow auto-merge**), os PRs abertos
+pelo Claude podem ser marcados para merge automático — o merge acontece
+sozinho assim que os checks passam, e a migration entra no banco na
+sequência, pelo workflow acima.
+
+### Backfills automáticos no trigger
+
+Os backfills de miniaturas (`thumb_base64`) e de estruturas de roteiro
+(`estrutura_roteiro`) **não precisam mais ser rodados à mão**: o próprio
+trigger de 30 minutos do Apps Script, depois de processar o Inbox, usa o
+tempo restante da rodada para completar pendências em lotes pequenos. Ao
+longo das rodadas, todo o acervo converge sozinho. As funções manuais
+(`backfillThumbnails()` / `backfillEstruturas()`) continuam existindo para
+acelerar acervos grandes — detalhes em
+[`docs/OPERACAO.md`](docs/OPERACAO.md).
+
 ## Critérios de aceite (checklist de validação)
 
 - [ ] Arquivo de vídeo solto no `Inbox` aparece na galeria em até ~35 min,
@@ -117,9 +161,11 @@ Depois, para o dia a dia: [`docs/OPERACAO.md`](docs/OPERACAO.md).
 
 ```
 README.md                        ← este arquivo
-supabase/migrations/001_init.sql ← schema, FTS pt-BR, RLS
+supabase/migrations/             ← schema, FTS pt-BR, RLS (001..003)
 apps-script/Code.gs              ← ingestão (colar no script.google.com)
 apps-script/README.md            ← instalação passo a passo
 frontend/                        ← app React + Vite (galeria)
 docs/OPERACAO.md                 ← operação do dia a dia
+.github/workflows/migrations.yml ← aplica migrations no Supabase no merge
+.github/scripts/apply_migrations.sh ← aplicador (baseline + ordem + registro)
 ```
