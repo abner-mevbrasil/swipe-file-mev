@@ -5,8 +5,8 @@ a cada 30 minutos, manda cada vídeo/imagem para o Gemini (transcrição +
 classificação) e grava o resultado no Supabase.
 
 > Pré-requisito: as migrations do Supabase já aplicadas
-> (`supabase/migrations/001_init.sql` e `002_thumbnails.sql`) — veja o README
-> na raiz do repositório.
+> (`supabase/migrations/001_init.sql`, `002_thumbnails.sql` e
+> `003_estrutura_roteiro.sql`) — veja o README na raiz do repositório.
 
 ## 1. Criar as pastas no Drive
 
@@ -115,6 +115,39 @@ Detalhes:
 - Arquivo sem miniatura no Drive (ou miniatura grande demais) fica com
   `thumb_base64` null e o front usa o fallback/placeholder — os logs mostram
   quantos ficaram nessa situação.
+
+## Backfill da estrutura do roteiro (`backfillEstruturas`)
+
+Na ingestão, o Gemini também gera `estrutura_roteiro`: o roteiro do anúncio
+reescrito como **template reutilizável** — mesma sequência e função de cada
+trecho, mas com tudo que é específico (marca, produto, números, promessas,
+público) trocado por placeholders descritivos entre colchetes, ex.:
+`[PERGUNTA provocativa sobre a DOR do público]… [MECANISMO em 1 frase]…
+[CTA com urgência]`. Registros gravados **antes** da migration
+`003_estrutura_roteiro.sql` ficaram sem essa coluna preenchida.
+
+Para preenchê-los:
+
+1. Aplique a migration `supabase/migrations/003_estrutura_roteiro.sql` no
+   SQL Editor.
+2. No editor do Apps Script, selecione a função `backfillEstruturas` e clique
+   em **Executar**.
+
+Detalhes:
+
+- **Não faz upload de arquivo nenhum**: usa a transcrição já gravada no
+  Supabase e faz uma chamada só de texto ao Gemini (bem mais leve na cota que
+  o processamento normal). Só considera linhas com `estrutura_roteiro` null,
+  `transcricao` preenchida e `processing_status = 'ok'`.
+- **Cota do Gemini (429)**: mesmo tratamento do fluxo normal — espera 20
+  segundos e tenta uma vez de novo; se a cota continuar esgotada, encerra a
+  rodada sem marcar nada. Rode de novo mais tarde para continuar.
+- Respeita um orçamento de ~4,5 minutos por execução; se houver mais registros
+  do que dá para processar, os logs avisam e basta rodar de novo — ele
+  continua de onde parou.
+- Ao final, os logs mostram o resumo da rodada: quantos foram atualizados,
+  quantos ficaram sem estrutura gerada e quantos ainda restam com a coluna
+  null.
 
 ## Comportamentos importantes
 

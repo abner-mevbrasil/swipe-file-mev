@@ -447,6 +447,26 @@ main { padding: 14px 20px 40px; max-width: 1600px; margin: 0 auto; }
 .meta-rotulo { color: var(--texto-suave); }
 .meta-valor { overflow-wrap: anywhere; }
 
+.estrutura-roteiro {
+  white-space: pre-wrap;
+  font-size: 13px;
+  line-height: 1.6;
+  margin: 0;
+  background: var(--fundo);
+  border: 1px solid var(--borda);
+  border-radius: 6px;
+  padding: 10px;
+}
+
+/* Placeholder [entre colchetes] = o que trocar/adaptar ao reutilizar. */
+.placeholder-roteiro {
+  background: var(--acento-suave);
+  color: var(--acento);
+  border-radius: 4px;
+  padding: 1px 3px;
+  font-weight: 600;
+}
+
 .transcricao {
   white-space: pre-wrap;
   font-size: 13px;

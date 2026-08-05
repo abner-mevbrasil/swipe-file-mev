@@ -24,7 +24,9 @@
  *      e move o arquivo para Processados/YYYY-MM.
  *
  * Registros anteriores à coluna thumb_base64: rode backfillThumbnails()
- * manualmente UMA vez (veja o README).
+ * manualmente UMA vez (veja o README). Registros anteriores à coluna
+ * estrutura_roteiro (migration 003): rode backfillEstruturas() — chamada só
+ * de texto ao Gemini, sem upload de arquivo.
  *
  * Configuração — Script Properties (Configurações do projeto → Propriedades):
  *   GEMINI_API_KEY        chave da API Gemini (Google AI Studio)
@@ -121,6 +123,19 @@ var PROMPT_CLASSIFICACAO = [
   'd\'água, proporção típica): "instagram", "facebook", "tiktok", "youtube",',
   '"outro". Se não der para saber, use null.',
   '',
+  'ESTRUTURA DO ROTEIRO — reescreva o roteiro do anúncio como um TEMPLATE',
+  'reutilizável: mantenha a MESMA sequência e a MESMA função de cada trecho',
+  '(beat), mas troque tudo que é específico deste anúncio — marca, produto,',
+  'números, promessas, público, dores citadas — por placeholders descritivos',
+  'ENTRE COLCHETES. Os colchetes marcam exatamente o que trocar/adaptar ao',
+  'reutilizar a estrutura em outro anúncio. Exemplo do estilo esperado:',
+  '"[PERGUNTA provocativa sobre a DOR do público]. [AGITAÇÃO: consequência de',
+  'ignorar o problema]. [MECANISMO em 1 frase, com nome memorável]. [PROVA ou',
+  'autoridade que valida o mecanismo]. [PROMESSA com prazo]. [CTA com',
+  'urgência]." Não copie frases literais do anúncio fora dos colchetes; fora',
+  'deles fique só o tecido conectivo genérico, quando houver. Se o arquivo',
+  'for uma IMAGEM: faça o template da headline/copy visível na peça.',
+  '',
   'FORMATO DA RESPOSTA — JSON com exatamente estas chaves:',
   '{',
   '  "transcricao": string,            // áudio integral; imagem = OCR completo',
@@ -134,7 +149,8 @@ var PROMPT_CLASSIFICACAO = [
   '  "duracao_segundos": number,       // duração do vídeo; imagem = null',
   '  "tem_legenda_queimada": boolean,  // legendas gravadas no vídeo; imagem = false',
   '  "resumo_visual": string,          // descrição objetiva do que aparece na tela',
-  '  "plataforma_origem": string|null',
+  '  "plataforma_origem": string|null,',
+  '  "estrutura_roteiro": string       // roteiro como template, placeholders [entre colchetes]',
   '}'
 ].join('\n');
 
@@ -458,6 +474,9 @@ function aplicarClassificacao_(registro, c, mediaType) {
   registro.hook_3s = normalizarTexto_(c.hook_3s);
   registro.mecanismo_promessa = normalizarTexto_(c.mecanismo_promessa);
   registro.resumo_visual = normalizarTexto_(c.resumo_visual);
+  // Template do roteiro com placeholders [entre colchetes]. Entra tanto no
+  // INSERT quanto no PATCH de reprocesso (atualizarNoSupabase_ não o exclui).
+  registro.estrutura_roteiro = normalizarTexto_(c.estrutura_roteiro);
 
   registro.nivel_consciencia = validarEnum_('nivel_consciencia', c.nivel_consciencia, null);
   registro.tipo_hook = validarEnum_('tipo_hook', c.tipo_hook, 'outro');
@@ -820,6 +839,165 @@ function patchThumbBase64_(cfg, id, thumb) {
     });
   if (res.getResponseCode() >= 300) {
     throw new Error('Supabase PATCH (backfill) falhou (' + res.getResponseCode() + '): ' + res.getContentText());
+  }
+}
+
+// ---------------------------------------------------------------------------
+// Backfill da estrutura do roteiro (rodar manualmente após a migration 003)
+// ---------------------------------------------------------------------------
+
+/**
+ * Preenche estrutura_roteiro dos registros gravados ANTES da migration 003
+ * (supabase/migrations/003_estrutura_roteiro.sql). Rode manualmente no editor
+ * do Apps Script; se não der tempo para tudo numa execução, rode de novo —
+ * ele continua de onde parou.
+ *
+ * Diferente do processInbox, NÃO faz upload de arquivo nenhum: usa a
+ * transcrição já gravada no Supabase e faz uma chamada SÓ DE TEXTO ao Gemini
+ * pedindo apenas o template do roteiro. Cota esgotada (429): espera 20 s e
+ * tenta 1 vez de novo; se continuar esgotada, encerra a rodada — os
+ * registros restantes entram na próxima execução manual.
+ */
+function backfillEstruturas() {
+  var inicio = Date.now();
+  var cfg = getConfig_();
+
+  var res = UrlFetchApp.fetch(
+    cfg.SUPABASE_URL + '/rest/v1/ads' +
+    '?select=id,file_name,media_type,transcricao,formato,estrutura' +
+    '&estrutura_roteiro=is.null&transcricao=not.is.null&processing_status=eq.ok&limit=200', {
+      headers: supabaseHeaders_(cfg),
+      muteHttpExceptions: true
+    });
+  if (res.getResponseCode() >= 300) {
+    throw new Error('Supabase GET (backfill estruturas) falhou (' + res.getResponseCode() + '): ' + res.getContentText());
+  }
+  var linhas = JSON.parse(res.getContentText());
+  Logger.log('Backfill: %s registros sem estrutura_roteiro.', String(linhas.length));
+
+  var atualizados = 0;
+  var semEstrutura = 0;
+  var i = 0;
+  for (; i < linhas.length; i++) {
+    if (Date.now() - inicio > BACKFILL_TIME_BUDGET_MS) {
+      Logger.log('Backfill: orçamento de tempo esgotado; rode backfillEstruturas() de novo para continuar.');
+      break;
+    }
+    var linha = linhas[i];
+    var estrutura = null;
+    try {
+      estrutura = gerarEstruturaRoteiro_(cfg, linha);
+    } catch (e) {
+      if (e && e.cotaEsgotada) {
+        Logger.log('Cota do Gemini atingida (429); aguardando %s s para uma única retentativa.',
+          String(ESPERA_COTA_MS / 1000));
+        Utilities.sleep(ESPERA_COTA_MS);
+        try {
+          estrutura = gerarEstruturaRoteiro_(cfg, linha);
+        } catch (e2) {
+          if (e2 && e2.cotaEsgotada) {
+            Logger.log('Cota do Gemini continua esgotada — encerrando a rodada. Rode backfillEstruturas() mais tarde para continuar.');
+            break;
+          }
+          Logger.log('Backfill: Gemini falhou para "%s": %s', String(linha.file_name), e2.message);
+        }
+      } else {
+        Logger.log('Backfill: Gemini falhou para "%s": %s', String(linha.file_name), e.message);
+      }
+    }
+    if (!estrutura) {
+      semEstrutura++;
+      continue;
+    }
+    patchEstruturaRoteiro_(cfg, linha.id, estrutura);
+    atualizados++;
+    Logger.log('Backfill %s/%s: estrutura gravada (id %s).',
+      String(i + 1), String(linhas.length), linha.id);
+  }
+
+  var restantes = (linhas.length - i) + semEstrutura;
+  Logger.log('Backfill concluído nesta rodada: %s atualizados, %s sem estrutura gerada, %s ainda com estrutura_roteiro null.',
+    String(atualizados), String(semEstrutura), String(restantes));
+}
+
+/**
+ * Chamada SÓ DE TEXTO ao Gemini (sem upload de arquivo): recebe a transcrição
+ * e a classificação já gravadas e devolve apenas a string do template do
+ * roteiro, ou null se a resposta vier vazia. Erros HTTP sobem como exceção
+ * (com cotaEsgotada=true no caso de 429), para o chamador decidir.
+ */
+function gerarEstruturaRoteiro_(cfg, linha) {
+  var contexto = [
+    'Você é um analista de anúncios de resposta direta. Abaixo está a',
+    'transcrição de um anúncio já classificado.',
+    '',
+    'TAREFA: reescreva o roteiro como um TEMPLATE reutilizável: mantenha a',
+    'MESMA sequência e a MESMA função de cada trecho (beat), mas troque tudo',
+    'que é específico deste anúncio — marca, produto, números, promessas,',
+    'público, dores citadas — por placeholders descritivos ENTRE COLCHETES.',
+    'Os colchetes marcam exatamente o que trocar/adaptar ao reutilizar a',
+    'estrutura em outro anúncio. Exemplo do estilo esperado:',
+    '"[PERGUNTA provocativa sobre a DOR do público]. [AGITAÇÃO: consequência',
+    'de ignorar o problema]. [MECANISMO em 1 frase, com nome memorável].',
+    '[PROVA ou autoridade que valida o mecanismo]. [PROMESSA com prazo].',
+    '[CTA com urgência]." Não copie frases literais do anúncio fora dos',
+    'colchetes. Se a transcrição for de uma IMAGEM (OCR), faça o template da',
+    'headline/copy visível na peça.',
+    '',
+    'Responda EXCLUSIVAMENTE com um JSON válido, sem markdown, no formato:',
+    '{ "estrutura_roteiro": string }',
+    '',
+    'CLASSIFICAÇÃO JÁ FEITA (contexto):',
+    '- media_type: ' + String(linha.media_type),
+    '- formato: ' + String(linha.formato),
+    '- estrutura: ' + String(linha.estrutura),
+    '',
+    'TRANSCRIÇÃO:',
+    String(linha.transcricao)
+  ].join('\n');
+
+  var res = UrlFetchApp.fetch(
+    GEMINI_BASE + '/v1beta/models/' + cfg.GEMINI_MODEL + ':generateContent', {
+      method: 'post',
+      contentType: 'application/json',
+      headers: { 'x-goog-api-key': cfg.GEMINI_API_KEY },
+      payload: JSON.stringify({
+        contents: [{ parts: [{ text: contexto }] }],
+        generationConfig: {
+          responseMimeType: 'application/json',
+          temperature: 0.2
+        }
+      }),
+      muteHttpExceptions: true
+    });
+  if (res.getResponseCode() >= 300) {
+    lancarErroGemini_('generateContent (estrutura)', res);
+  }
+
+  var body = JSON.parse(res.getContentText());
+  var texto = body && body.candidates && body.candidates[0] &&
+    body.candidates[0].content && body.candidates[0].content.parts &&
+    body.candidates[0].content.parts[0] && body.candidates[0].content.parts[0].text;
+  if (!texto) return null;
+
+  var obj = parseJsonDefensivo_(texto);
+  return normalizarTexto_(obj.estrutura_roteiro);
+}
+
+/** PATCH de estrutura_roteiro de uma linha (por id). */
+function patchEstruturaRoteiro_(cfg, id, estrutura) {
+  var headers = supabaseHeaders_(cfg);
+  headers.Prefer = 'return=minimal';
+  var res = UrlFetchApp.fetch(
+    cfg.SUPABASE_URL + '/rest/v1/ads?id=eq.' + encodeURIComponent(id), {
+      method: 'patch',
+      contentType: 'application/json',
+      headers: headers,
+      payload: JSON.stringify({ estrutura_roteiro: estrutura }),
+      muteHttpExceptions: true
+    });
+  if (res.getResponseCode() >= 300) {
+    throw new Error('Supabase PATCH (backfill estruturas) falhou (' + res.getResponseCode() + '): ' + res.getContentText());
   }
 }
 

@@ -50,6 +50,22 @@ no Inbox**, sem marcar nada como falha. Nas próximas rodadas do trigger
 lotes grandes, pode levar algumas horas (ou até o dia seguinte, no caso do
 limite diário) para a fila esvaziar.
 
+## Estrutura do roteiro (template com colchetes)
+
+No detalhe de cada anúncio, a seção **Estrutura do roteiro** mostra o roteiro
+reescrito como template reutilizável: a mesma sequência de trechos, mas com
+tudo que é específico do anúncio (marca, produto, números, promessas, público)
+trocado por placeholders entre colchetes, ex.:
+`[PERGUNTA provocativa sobre a DOR do público]… [MECANISMO em 1 frase]…
+[CTA com urgência]`. Os colchetes marcam o que trocar/adaptar ao reutilizar a
+estrutura num anúncio seu — o botão **Copiar** leva o template inteiro.
+
+O campo é preenchido automaticamente na ingestão. Para anúncios salvos antes
+do campo existir, rode `backfillEstruturas()` no Apps Script (uma chamada só
+de texto ao Gemini por anúncio — veja o README do apps-script); se a cota do
+free tier estourar no meio, rode de novo mais tarde que ele continua de onde
+parou.
+
 ## Rotina de revisão (fila de pendências)
 
 Uma vez por semana (ou quando salvar vários ads de uma vez):
