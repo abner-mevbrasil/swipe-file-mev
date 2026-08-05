@@ -22,8 +22,29 @@
 
 import { createClient } from 'https://esm.sh/@supabase/supabase-js@2';
 
+// Modelo de embeddings — substitui o modelo anterior, aposentado pelo
+// Google em jan/2026. Precisa ser o MESMO usado na ingestão (Apps Script,
+// EMBEDDING_MODEL_PADRAO / Script Property EMBEDDING_MODEL): mesmo espaço
+// vetorial. Sobrescrevível pelo secret opcional EMBEDDING_MODEL.
+const EMBEDDING_MODEL = Deno.env.get('EMBEDDING_MODEL') ?? 'gemini-embedding-001';
+// outputDimensionality pedido ao modelo — precisa bater com a coluna
+// vector(768) da migration 004 e com EMBEDDING_DIMENSOES do Apps Script.
+const EMBEDDING_DIMENSOES = 768;
 const GEMINI_EMBED_URL =
-  'https://generativelanguage.googleapis.com/v1beta/models/text-embedding-004:embedContent';
+  `https://generativelanguage.googleapis.com/v1beta/models/${EMBEDDING_MODEL}:embedContent`;
+
+/**
+ * Normalização L2 (norma 1 no resultado). Com outputDimensionality < 3072 o
+ * gemini-embedding-001 NÃO devolve o vetor normalizado — a documentação manda
+ * re-normalizar vetores truncados. A distância de cosseno do pgvector não
+ * exige norma 1, mas normalizamos para seguir a doc e ficar idêntico ao que a
+ * ingestão (Apps Script) grava. Vetor de norma zero volta como está.
+ */
+function normalizarL2(valores: number[]): number[] {
+  const norma = Math.sqrt(valores.reduce((soma, v) => soma + v * v, 0));
+  if (norma === 0) return valores;
+  return valores.map((v) => v / norma);
+}
 
 // Cabeçalhos CORS: o front roda em outro domínio (Cloudflare Pages), então o
 // navegador faz preflight OPTIONS antes do POST.
@@ -82,7 +103,10 @@ Deno.serve(async (req: Request) => {
       'x-goog-api-key': geminiKey,
       'Content-Type': 'application/json',
     },
-    body: JSON.stringify({ content: { parts: [{ text: q.slice(0, 8000) }] } }),
+    body: JSON.stringify({
+      content: { parts: [{ text: q.slice(0, 8000) }] },
+      outputDimensionality: EMBEDDING_DIMENSOES,
+    }),
   });
   if (!embRes.ok) {
     const detalhe = (await embRes.text()).slice(0, 300);
@@ -92,10 +116,12 @@ Deno.serve(async (req: Request) => {
     );
   }
   const embBody = await embRes.json();
-  const queryEmbedding: number[] | undefined = embBody?.embedding?.values;
-  if (!Array.isArray(queryEmbedding) || queryEmbedding.length === 0) {
+  const valores: number[] | undefined = embBody?.embedding?.values;
+  if (!Array.isArray(valores) || valores.length === 0) {
     return json({ error: 'Resposta do Gemini sem embedding utilizável.' }, 502);
   }
+  // Mesma normalização aplicada na ingestão (ver comentário em normalizarL2).
+  const queryEmbedding = normalizarL2(valores);
 
   // 2) RPC match_ads com a autorização DO CHAMADOR: o client usa a anon key +
   //    o JWT do usuário, então o RLS da tabela ads vale dentro da função SQL.
