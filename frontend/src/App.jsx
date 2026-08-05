@@ -26,7 +26,7 @@ export default function App() {
   return (
     <div className="app">
       <header className="topo">
-        <h1>Swipe File — MEV</h1>
+        <h1>Swipe File MEVBrasil</h1>
         <nav className="abas">
           <button
             type="button"

@@ -1,4 +1,4 @@
-# Swipe File Visual de Anúncios — MEV
+# Swipe File MEVBrasil
 
 Repositório consultável de anúncios (vídeos e imagens) para produção
 criativa. O ativo central não é o arquivo — é a **transcrição +
