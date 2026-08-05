@@ -60,24 +60,36 @@ function EstruturaRoteiro({ texto }) {
 
 /**
  * Monta o briefing do anúncio em texto puro (pt-BR), pronto para colar num
- * doc de roteiro. Campos vazios são OMITIDOS — nenhuma linha em branco ou
- * rótulo sem conteúdo no lugar do dado ausente.
+ * doc de roteiro ou num chat de IA: títulos de seção em CAIXA ALTA na própria
+ * linha, conteúdo logo abaixo e uma linha em branco entre seções. Seções sem
+ * conteúdo são OMITIDAS por inteiro — sem título órfão nem linha em branco
+ * dupla.
  */
 export function montarBriefing(ad) {
-  const linhas = [ad.file_name ? `BRIEFING — ${ad.file_name}` : 'BRIEFING'];
-  if (ad.hook_3s) linhas.push(`Hook (3s): ${ad.hook_3s}`);
-  if (ad.estrutura_roteiro) linhas.push(`Estrutura do roteiro: ${ad.estrutura_roteiro}`);
-  if (ad.mecanismo_promessa) linhas.push(`Mecanismo/Promessa: ${ad.mecanismo_promessa}`);
+  const secoes = [
+    ad.file_name
+      ? `BRIEFING DE REFERÊNCIA\n${ad.file_name}`
+      : 'BRIEFING DE REFERÊNCIA',
+  ];
+
+  if (ad.hook_3s) secoes.push(`HOOK (3 PRIMEIROS SEGUNDOS)\n${ad.hook_3s}`);
+  if (ad.estrutura_roteiro) secoes.push(`ESTRUTURA DO ROTEIRO\n${ad.estrutura_roteiro}`);
+  if (ad.mecanismo_promessa) secoes.push(`MECANISMO / PROMESSA\n${ad.mecanismo_promessa}`);
+
   const classificacao = [
-    ad.nivel_consciencia && labelDe(NIVEL_CONSCIENCIA, ad.nivel_consciencia),
-    ad.sofisticacao_mercado != null && `sofisticação ${ad.sofisticacao_mercado}/5`,
-    ad.tipo_hook && `hook ${labelDe(TIPO_HOOK, ad.tipo_hook)}`,
-    ad.estrutura && labelDe(ESTRUTURA, ad.estrutura),
-    ad.formato && labelDe(FORMATO, ad.formato),
+    ad.nivel_consciencia &&
+      `- Nível de consciência: ${labelDe(NIVEL_CONSCIENCIA, ad.nivel_consciencia)}`,
+    ad.sofisticacao_mercado != null &&
+      `- Sofisticação de mercado: ${ad.sofisticacao_mercado}/5`,
+    ad.tipo_hook && `- Tipo de hook: ${labelDe(TIPO_HOOK, ad.tipo_hook)}`,
+    ad.estrutura && `- Estrutura: ${labelDe(ESTRUTURA, ad.estrutura)}`,
+    ad.formato && `- Formato: ${labelDe(FORMATO, ad.formato)}`,
   ].filter(Boolean);
-  if (classificacao.length) linhas.push(`Classificação: ${classificacao.join(' · ')}`);
-  if (ad.por_que_salvei) linhas.push(`Por que salvei: ${ad.por_que_salvei}`);
-  return linhas.join('\n');
+  if (classificacao.length) secoes.push(`CLASSIFICAÇÃO\n${classificacao.join('\n')}`);
+
+  if (ad.por_que_salvei) secoes.push(`POR QUE FOI SALVO\n${ad.por_que_salvei}`);
+
+  return secoes.join('\n\n').trimEnd();
 }
 
 /**
