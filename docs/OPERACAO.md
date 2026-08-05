@@ -60,11 +60,42 @@ trocado por placeholders entre colchetes, ex.:
 [CTA com urgência]`. Os colchetes marcam o que trocar/adaptar ao reutilizar a
 estrutura num anúncio seu — o botão **Copiar** leva o template inteiro.
 
-O campo é preenchido automaticamente na ingestão. Para anúncios salvos antes
-do campo existir, rode `backfillEstruturas()` no Apps Script (uma chamada só
-de texto ao Gemini por anúncio — veja o README do apps-script); se a cota do
-free tier estourar no meio, rode de novo mais tarde que ele continua de onde
-parou.
+O campo é preenchido automaticamente na ingestão. Anúncios salvos antes do
+campo existir também são completados sozinhos: o próprio trigger de 30
+minutos preenche as pendências em lotes pequenos (veja "Backfills
+automáticos" abaixo). Se quiser acelerar um acervo grande, rode
+`backfillEstruturas()` manualmente no Apps Script — mas não é necessário.
+
+## Backfills automáticos (miniaturas e estruturas)
+
+Depois de processar o Inbox, cada rodada do trigger de 30 minutos usa o tempo
+que sobrar para completar registros antigos, em lotes pequenos:
+
+- **Miniaturas** (`thumb_base64` null): busca a miniatura no Drive e grava —
+  sem chamar o Gemini.
+- **Estruturas de roteiro** (`estrutura_roteiro` null, com transcrição e
+  `processing_status = 'ok'`): uma chamada só de texto ao Gemini por
+  registro. Se a cota estourar (429), a fase encerra graciosamente e o
+  restante entra nas próximas rodadas.
+
+**O que você precisa fazer: nada.** Ao longo das rodadas o acervo converge
+sozinho; os logs de cada execução mostram uma linha de resumo por fase. As
+funções manuais `backfillThumbnails()` e `backfillEstruturas()` continuam
+existindo no Apps Script (lotes maiores, úteis para acelerar), mas **não são
+mais necessárias**. Uma falha de backfill nunca afeta o processamento do
+Inbox.
+
+## Migrations do banco (aplicadas sozinhas no merge)
+
+Com o secret `SUPABASE_DB_URL` configurado (veja a seção **Automação** do
+README na raiz), todo merge na `main` que inclua arquivo novo em
+`supabase/migrations/` aplica a migration no banco automaticamente, via
+GitHub Actions — sem colar SQL no editor. Sem o secret, o workflow só avisa
+no log e você aplica manualmente, como antes.
+
+**Atenção:** o `Code.gs` do Apps Script **não se atualiza sozinho** — quando
+um PR alterar o `apps-script/Code.gs`, continue colando o conteúdo novo no
+editor do script.google.com (Ctrl+A, colar, salvar).
 
 ## Rotina de revisão (fila de pendências)
 
