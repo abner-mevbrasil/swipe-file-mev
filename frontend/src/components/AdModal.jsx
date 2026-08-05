@@ -42,6 +42,23 @@ function LinhaMeta({ rotulo, children }) {
 }
 
 /**
+ * Renderiza o template do roteiro destacando os placeholders [entre colchetes]
+ * — só elementos React (split por regex), sem HTML injetado.
+ */
+function EstruturaRoteiro({ texto }) {
+  const partes = texto.split(/(\[[^\]]*\])/g);
+  return (
+    <p className="estrutura-roteiro">
+      {partes.map((parte, i) =>
+        parte.startsWith('[') && parte.endsWith(']')
+          ? <mark key={i} className="placeholder-roteiro">{parte}</mark>
+          : <span key={i}>{parte}</span>
+      )}
+    </p>
+  );
+}
+
+/**
  * Detail view em modal: mídia à esquerda, metadados e campos manuais
  * editáveis (com estado otimista) à direita.
  */
@@ -49,6 +66,7 @@ export default function AdModal({ ad: adInicial, onFechar, onSaved }) {
   const [ad, setAd] = useState(adInicial);
   const [erro, setErro] = useState(null);
   const [copiado, setCopiado] = useState(false);
+  const [estruturaCopiada, setEstruturaCopiada] = useState(false);
   const [rascunhoAnotacao, setRascunhoAnotacao] = useState(adInicial.por_que_salvei || '');
   const [rascunhoTags, setRascunhoTags] = useState((adInicial.tags || []).join(', '));
 
@@ -121,6 +139,16 @@ export default function AdModal({ ad: adInicial, onFechar, onSaved }) {
     }
   }
 
+  async function copiarEstrutura() {
+    try {
+      await navigator.clipboard.writeText(ad.estrutura_roteiro || '');
+      setEstruturaCopiada(true);
+      setTimeout(() => setEstruturaCopiada(false), 1500);
+    } catch {
+      setErro('Não foi possível copiar (permissão do navegador).');
+    }
+  }
+
   return (
     <div className="modal-backdrop" onClick={onFechar}>
       <div className="modal" onClick={(e) => e.stopPropagation()}>
@@ -160,6 +188,20 @@ export default function AdModal({ ad: adInicial, onFechar, onSaved }) {
             <p className="badge badge-status-erro badge-bloco">
               Processamento: {labelDe(PROCESSING_STATUS, ad.processing_status)}
             </p>
+          )}
+
+          {/* Estrutura do roteiro como template reutilizável: os trechos
+              [entre colchetes] são o que trocar/adaptar ao reaproveitar. */}
+          {ad.estrutura_roteiro && (
+            <section className="secao">
+              <div className="secao-cabecalho">
+                <h3>Estrutura do roteiro</h3>
+                <button type="button" className="btn-mini" onClick={copiarEstrutura}>
+                  {estruturaCopiada ? 'Copiado!' : 'Copiar'}
+                </button>
+              </div>
+              <EstruturaRoteiro texto={ad.estrutura_roteiro} />
+            </section>
           )}
 
           {/* Campos manuais */}

@@ -294,12 +294,14 @@ main { padding: 14px 20px 40px; max-width: 1600px; margin: 0 auto; }
   background: var(--superficie);
   border-radius: var(--raio);
   width: min(1180px, 100%);
-  max-height: min(92vh, calc(100vh - 40px));
+  /* Altura DEFINIDA (não só max-height): com altura indefinida, nem todo
+     engine transfere o max-height para a resolução da linha 1fr do grid —
+     no WebKit/Safari a linha vira content-size, estoura o modal e o
+     overflow:hidden corta o fim da coluna de metadados sem dar scroll.
+     Com height definido, o 1fr resolve contra ele em qualquer engine. */
+  height: min(92vh, calc(100vh - 40px));
   display: grid;
   grid-template-columns: minmax(0, 7fr) minmax(320px, 5fr);
-  /* A linha única do grid não pode crescer além do modal — é isso que
-     limita a altura da coluna lateral e ativa o scroll dela. Sem isso,
-     a linha cresce com o conteúdo e o overflow:hidden corta os metadados. */
   grid-template-rows: minmax(0, 1fr);
   overflow: hidden;
 }
@@ -356,6 +358,10 @@ main { padding: 14px 20px 40px; max-width: 1600px; margin: 0 auto; }
   padding: 16px;
   overflow-y: auto;
   min-height: 0;
+  /* Cinto e suspensório: mesmo se algum engine dimensionar a linha do grid
+     pelo conteúdo, a lateral nunca passa da altura do modal — ela mesma
+     ativa o próprio scroll, independente do track sizing. */
+  max-height: min(92vh, calc(100vh - 40px));
 }
 
 .hook-destaque {
@@ -441,6 +447,26 @@ main { padding: 14px 20px 40px; max-width: 1600px; margin: 0 auto; }
 .meta-rotulo { color: var(--texto-suave); }
 .meta-valor { overflow-wrap: anywhere; }
 
+.estrutura-roteiro {
+  white-space: pre-wrap;
+  font-size: 13px;
+  line-height: 1.6;
+  margin: 0;
+  background: var(--fundo);
+  border: 1px solid var(--borda);
+  border-radius: 6px;
+  padding: 10px;
+}
+
+/* Placeholder [entre colchetes] = o que trocar/adaptar ao reutilizar. */
+.placeholder-roteiro {
+  background: var(--acento-suave);
+  color: var(--acento);
+  border-radius: 4px;
+  padding: 1px 3px;
+  font-weight: 600;
+}
+
 .transcricao {
   white-space: pre-wrap;
   font-size: 13px;
@@ -514,12 +540,13 @@ main { padding: 14px 20px 40px; max-width: 1600px; margin: 0 auto; }
   .modal {
     grid-template-columns: 1fr;
     grid-template-rows: none; /* no mobile é o modal inteiro que rola */
+    height: auto;             /* desfaz a altura fixa do desktop */
     max-height: calc(100vh - 24px);
     overflow-y: auto;
   }
   .modal-midia { min-height: 0; }
   .modal-midia iframe { aspect-ratio: 16 / 9; }
-  .modal-lateral { overflow-y: visible; }
+  .modal-lateral { overflow-y: visible; max-height: none; }
   .pendencia { flex-direction: column; }
   .pendencia-thumb { width: 100%; aspect-ratio: 16 / 9; }
 }
