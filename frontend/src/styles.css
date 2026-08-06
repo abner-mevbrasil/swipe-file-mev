@@ -166,6 +166,9 @@ main { padding: 14px 20px 40px; max-width: 1600px; margin: 0 auto; }
   flex: 1;
   max-width: 560px;
   padding: 8px 12px;
+  /* Sem isto o min-content intrínseco do input empurra a barra para além
+     da tela em viewports estreitos. */
+  min-width: 0;
 }
 
 .barra-busca button {
@@ -200,6 +203,10 @@ main { padding: 14px 20px 40px; max-width: 1600px; margin: 0 auto; }
   color: var(--acento);
   font-weight: 600;
 }
+
+/* Botão que abre/fecha a barra de filtros — só existe visualmente em telas
+   estreitas (ver media query no fim); no desktop a barra fica sempre aberta. */
+.btn-filtros { display: none; }
 
 .barra-filtros {
   display: flex;
@@ -291,6 +298,11 @@ main { padding: 14px 20px 40px; max-width: 1600px; margin: 0 auto; }
 .badge-perf-inconclusivo { background: #f0f0f0; color: var(--texto-suave); border-color: transparent; }
 .badge-sem-anotacao { background: var(--alerta-fundo); color: var(--alerta-texto); border-color: #f0d9a8; }
 .badge-status-erro { background: #fdecea; color: var(--perigo); border-color: #f5c6c0; }
+/* "% afim" — afinidade do resultado na busca por ideia (discreto, tom neutro-azulado). */
+.badge-afinidade { background: #eef2fa; color: #3d5a99; border-color: transparent; font-variant-numeric: tabular-nums; }
+/* "✓ testado" — referência que já virou teste próprio (lilás discreto,
+   de propósito diferente do verde/vermelho de winner/loser). */
+.badge-testado { background: #f3eefa; color: #6b4fa1; border-color: transparent; }
 .badge-bloco { display: block; text-align: center; margin-bottom: 10px; }
 
 .card-body { padding: 8px 10px 10px; }
@@ -360,14 +372,6 @@ main { padding: 14px 20px 40px; max-width: 1600px; margin: 0 auto; }
   flex: 1;
 }
 
-.modal-midia-nota {
-  color: #9aa3b2;
-  font-size: 11px;
-  text-align: center;
-  margin: 6px 10px;
-}
-.modal-midia-nota a { color: #c3cdff; }
-
 .aviso-externo {
   margin: 0;
   padding: 7px 10px;
@@ -432,6 +436,23 @@ main { padding: 14px 20px 40px; max-width: 1600px; margin: 0 auto; }
 
 .campo-editavel textarea { resize: vertical; }
 .campo-editavel select:disabled { opacity: 0.55; cursor: not-allowed; }
+
+/* Toggle "Testado" (campo manual booleano no detalhe). */
+.toggle-testado {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  font-size: 13px;
+  cursor: pointer;
+  padding: 4px 0;
+}
+.toggle-testado input[type="checkbox"] {
+  width: 18px;
+  height: 18px;
+  margin: 0;
+  accent-color: var(--acento);
+  cursor: pointer;
+}
 
 .avistamentos {
   display: flex;
@@ -555,12 +576,35 @@ main { padding: 14px 20px 40px; max-width: 1600px; margin: 0 auto; }
 }
 .pendencia-editar button:disabled { opacity: 0.5; cursor: default; }
 
-/* ---------- Responsivo básico (leitura mobile) ---------- */
+/* ---------- Responsivo (mobile / tablet) ---------- */
 
 @media (max-width: 860px) {
   main { padding: 10px 12px 32px; }
   .topo { padding: 8px 12px; gap: 10px; }
   .grid { grid-template-columns: repeat(auto-fill, minmax(160px, 1fr)); }
+
+  /* Filtros escondidos atrás do botão "Filtros" (com contagem de ativos);
+     no desktop o botão some e a barra fica sempre visível. */
+  .btn-filtros {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    min-height: 44px;
+    padding: 8px 14px;
+    margin-bottom: 10px;
+    background: var(--superficie);
+    border: 1px solid var(--borda);
+    border-radius: 6px;
+    font-weight: 600;
+    color: var(--texto);
+  }
+  .btn-filtros[aria-expanded="true"] { border-color: var(--acento); color: var(--acento); }
+  .barra-filtros { display: none; }
+  .barra-filtros.aberta { display: flex; }
+  /* Selects lado a lado em pares — mais rápidos de varrer que uma coluna. */
+  .barra-filtros .filtro { flex: 1 1 40%; }
+  .barra-filtros .filtro select { width: 100%; min-height: 42px; }
+
   .modal {
     grid-template-columns: 1fr;
     grid-template-rows: none; /* no mobile é o modal inteiro que rola */
@@ -573,4 +617,37 @@ main { padding: 14px 20px 40px; max-width: 1600px; margin: 0 auto; }
   .modal-lateral { overflow-y: visible; max-height: none; }
   .pendencia { flex-direction: column; }
   .pendencia-thumb { width: 100%; aspect-ratio: 16 / 9; }
+}
+
+/* Telefones (uma mão, dedo — alvos >= 40px e nada estourando a largura). */
+@media (max-width: 560px) {
+  /* Topo em duas linhas: título em cima, abas + Sair embaixo — sem isso o
+     conjunto força a página a ficar mais larga que a tela (~410px em 390). */
+  .topo { flex-wrap: wrap; gap: 2px 10px; }
+  .topo h1 { flex: 1 1 100%; }
+  .aba { min-height: 40px; }
+
+  /* Busca em duas linhas: campo em cima (largura toda), modo + Buscar
+     embaixo — evita o esmagamento que cortava o botão "Por ideia". */
+  .barra-busca { flex-wrap: wrap; }
+  .barra-busca input {
+    flex: 1 1 100%;
+    max-width: none;
+    order: -1;
+    min-height: 44px;
+  }
+  .modo-busca { flex: 1; }
+  .modo-busca button { flex: 1; min-height: 44px; }
+  .barra-busca button[type="submit"] { min-height: 44px; padding: 8px 20px; }
+
+  /* Controles de edição confortáveis para toque (checkbox tem tamanho próprio). */
+  input:not([type="checkbox"]), select { min-height: 42px; }
+  .btn-mini { min-height: 36px; padding: 6px 12px; }
+  .modal-backdrop { padding: 10px; }
+  .modal-fechar { width: 40px; height: 40px; font-size: 18px; }
+}
+
+/* Telas muito estreitas: cards em coluna única. */
+@media (max-width: 359px) {
+  .grid { grid-template-columns: 1fr; }
 }

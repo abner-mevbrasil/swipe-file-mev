@@ -1,5 +1,5 @@
 import { useEffect, useState } from 'react';
-import { previewUrl, driveFileUrl } from '../lib/drive';
+import { previewUrl } from '../lib/drive';
 import { atualizarAd, hojeISO } from '../lib/ads';
 import {
   FUNIL, NIVEL_CONSCIENCIA, TIPO_HOOK, ESTRUTURA, FORMATO, ORIGEM,
@@ -210,12 +210,6 @@ export default function AdModal({ ad: adInicial, onFechar, onSaved }) {
             allow="autoplay; fullscreen"
             allowFullScreen
           />
-          <p className="modal-midia-nota">
-            O player usa sua sessão Google — se não carregar,{' '}
-            <a href={driveFileUrl(ad.drive_file_id)} target="_blank" rel="noreferrer">
-              abra no Drive
-            </a>.
-          </p>
           {ad.origem === 'externo' && (
             <p className="aviso-externo">Referência estrutural — não reutilizar assets.</p>
           )}
@@ -303,6 +297,22 @@ export default function AdModal({ ad: adInicial, onFechar, onSaved }) {
               opcoes={COMPATIVEL_TOM_MEV}
               onSalvar={(v) => salvar({ compativel_tom_mev: v })}
             />
+
+            {/* Controle manual: marca quando esta referência já virou teste
+                próprio (anúncio nosso rodando). Mesmo salvamento otimista dos
+                demais campos manuais. */}
+            <div className="campo-editavel">
+              <span className="campo-rotulo">Testado</span>
+              <label className="toggle-testado">
+                <input
+                  type="checkbox"
+                  name="testado"
+                  checked={Boolean(ad.testado)}
+                  onChange={(e) => salvar({ testado: e.target.checked })}
+                />
+                <span>{ad.testado ? 'Já virou teste próprio' : 'Ainda não virou teste próprio'}</span>
+              </label>
+            </div>
 
             <label className="campo-editavel">
               <span className="campo-rotulo">Tags (separadas por vírgula)</span>

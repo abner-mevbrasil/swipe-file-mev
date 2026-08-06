@@ -63,6 +63,17 @@ export const COMPATIVEL_TOM_MEV = [
   { value: 'incompativel', label: 'Incompatível' },
 ];
 
+/**
+ * Campo booleano `testado` exposto como filtro de 3 estados (Todos / Testados /
+ * Não testados). Os values são strings 'true'/'false' de propósito: o filtro
+ * genérico da galeria compara com String(ad.testado) no modo semântico e passa
+ * o valor cru ao .eq() do PostgREST no modo exato — ambos entendem a string.
+ */
+export const TESTADO = [
+  { value: 'true', label: 'Testados' },
+  { value: 'false', label: 'Não testados' },
+];
+
 export const PLATAFORMA_ORIGEM = [
   { value: 'instagram', label: 'Instagram' },
   { value: 'facebook', label: 'Facebook' },

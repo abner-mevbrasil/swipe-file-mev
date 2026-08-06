@@ -68,6 +68,21 @@ gerado pelo Gemini a partir de transcrição + hook + mecanismo + resumo
 visual), gravado na ingestão. A consulta vira um embedding também, e o banco
 compara por distância de cosseno (pgvector).
 
+**Corte de relevância e "% afim"**: a comparação por cosseno sempre acha os
+vizinhos "mais próximos", mesmo quando nada no acervo tem a ver com a ideia —
+sem corte, qualquer consulta devolveria o acervo inteiro. Por isso o front só
+mostra resultados genuinamente relacionados: cada resultado vem com uma
+similaridade (exibida no card como o badge **"% afim"**), e ficam apenas os
+que passam de um piso absoluto E de uma fração da similaridade do melhor
+resultado. Se nada passa no corte, a busca mostra o estado vazio normal.
+
+Para **apertar** o corte (menos resultados, mais parecidos) ou **afrouxar**
+(mais resultados), edite as constantes `CORTE_SIMILARIDADE_MINIMA` (piso
+absoluto, padrão 0.4) e `CORTE_FRACAO_DO_MELHOR` (fração do melhor resultado,
+padrão 0.85) no topo de `frontend/src/components/Galeria.jsx` — subir aperta,
+descer afrouxa. É só editar e publicar o front: banco e Edge Function não
+precisam mudar para calibrar.
+
 **Anúncios antigos**: quem foi salvo antes da migration 004 ainda não tem
 embedding — o próprio trigger de 30 minutos completa as pendências em lotes
 pequenos (veja "Backfills automáticos" abaixo). Enquanto isso, a busca por
@@ -154,6 +169,9 @@ Uma vez por semana (ou quando salvar vários ads de uma vez):
    tags e avistamentos ("visto rodando em").
 4. Para anúncios **próprios**, marque o `status_performance`
    (winner/loser/inconclusivo) assim que tiver dado suficiente.
+5. Quando uma referência já tiver virado teste próprio, marque **Testado** no
+   detalhe do anúncio — o card ganha o selo "✓ testado" e o filtro **Testado**
+   da galeria separa o que já virou teste do que ainda não.
 
 ## Nota sobre o free tier do Supabase
 
