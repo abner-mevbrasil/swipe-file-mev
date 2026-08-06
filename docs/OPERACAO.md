@@ -169,6 +169,9 @@ Uma vez por semana (ou quando salvar vários ads de uma vez):
    tags e avistamentos ("visto rodando em").
 4. Para anúncios **próprios**, marque o `status_performance`
    (winner/loser/inconclusivo) assim que tiver dado suficiente.
+5. Quando uma referência já tiver virado teste próprio, marque **Testado** no
+   detalhe do anúncio — o card ganha o selo "✓ testado" e o filtro **Testado**
+   da galeria separa o que já virou teste do que ainda não.
 
 ## Nota sobre o free tier do Supabase
 

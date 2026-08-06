@@ -79,6 +79,14 @@ export default function AdCard({ ad, onClick, mostrarAfinidade = false }) {
               {labelDe(STATUS_PERFORMANCE, ad.status_performance)}
             </span>
           )}
+          {/* Marcação manual: esta referência já virou teste próprio.
+              Discreto e num tom próprio (lilás) para não confundir com
+              winner/loser (verde/vermelho). */}
+          {ad.testado && (
+            <span className="badge badge-testado" title="Já virou teste próprio">
+              ✓ testado
+            </span>
+          )}
           {semAnotacao(ad) && <span className="badge badge-sem-anotacao">sem anotação</span>}
           {ad.processing_status !== 'ok' && (
             <span className="badge badge-status-erro">
