@@ -4,7 +4,7 @@ import AdCard from './AdCard';
 import AdModal from './AdModal';
 import {
   FUNIL, NIVEL_CONSCIENCIA, TIPO_HOOK, ESTRUTURA, FORMATO, ORIGEM,
-  STATUS_PERFORMANCE, COMPATIVEL_TOM_MEV,
+  STATUS_PERFORMANCE, COMPATIVEL_TOM_MEV, TESTADO,
 } from '../lib/constants';
 
 const FILTROS = [
@@ -16,6 +16,7 @@ const FILTROS = [
   { campo: 'origem', rotulo: 'Origem', opcoes: ORIGEM },
   { campo: 'status_performance', rotulo: 'Performance', opcoes: STATUS_PERFORMANCE },
   { campo: 'compativel_tom_mev', rotulo: 'Tom MEV', opcoes: COMPATIVEL_TOM_MEV },
+  { campo: 'testado', rotulo: 'Testado', opcoes: TESTADO },
 ];
 
 const FILTROS_VAZIOS = Object.fromEntries(FILTROS.map((f) => [f.campo, '']));
@@ -70,6 +71,10 @@ export default function Galeria() {
   const [modoBusca, setModoBusca] = useState('exata'); // 'exata' | 'ideia'
   const [ordenacao, setOrdenacao] = useState('recentes');
   const [selecionado, setSelecionado] = useState(null);
+  // Telas estreitas escondem a barra de filtros atrás do botão "Filtros"
+  // (via CSS); este estado só controla o aberto/fechado — no desktop a barra
+  // fica sempre visível, independente dele.
+  const [filtrosAbertos, setFiltrosAbertos] = useState(false);
 
   const buscaSemantica = modoBusca === 'ideia' && Boolean(busca.trim());
 
@@ -146,7 +151,8 @@ export default function Galeria() {
     return () => { cancelado = true; };
   }, [filtros, busca, ordenacao, buscaSemantica]);
 
-  const temFiltroAtivo = busca || Object.values(filtros).some(Boolean);
+  const qtdFiltrosAtivos = Object.values(filtros).filter(Boolean).length;
+  const temFiltroAtivo = Boolean(busca) || qtdFiltrosAtivos > 0;
 
   function limparFiltros() {
     setFiltros(FILTROS_VAZIOS);
@@ -197,7 +203,18 @@ export default function Galeria() {
         <button type="submit">Buscar</button>
       </form>
 
-      <div className="barra-filtros">
+      {/* Só aparece em telas estreitas (CSS): abre/fecha a barra de filtros
+          e mostra quantos filtros estão ativos mesmo com a barra fechada. */}
+      <button
+        type="button"
+        className="btn-filtros"
+        aria-expanded={filtrosAbertos}
+        onClick={() => setFiltrosAbertos((v) => !v)}
+      >
+        {filtrosAbertos ? '▲' : '▼'} Filtros{qtdFiltrosAtivos > 0 ? ` (${qtdFiltrosAtivos})` : ''}
+      </button>
+
+      <div className={filtrosAbertos ? 'barra-filtros aberta' : 'barra-filtros'}>
         {FILTROS.map(({ campo, rotulo, opcoes }) => (
           <label key={campo} className="filtro">
             <span>{rotulo}</span>
