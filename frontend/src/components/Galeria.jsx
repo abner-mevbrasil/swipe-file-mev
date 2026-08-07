@@ -66,6 +66,11 @@ export default function Galeria() {
   const [carregando, setCarregando] = useState(true);
   const [erro, setErro] = useState(null);
   const [filtros, setFiltros] = useState(FILTROS_VAZIOS);
+  // Filtro por tag (setado clicando num chip de tag no card ou no modal).
+  // O valor é o elemento EXATO do array `tags`, com a caixa como armazenada
+  // (as tags dele são MAIÚSCULAS) — o match é por igualdade exata do elemento,
+  // sem normalização, tanto no banco quanto no client-side.
+  const [tagFiltro, setTagFiltro] = useState('');
   const [buscaDigitada, setBuscaDigitada] = useState('');
   const [busca, setBusca] = useState('');
   const [modoBusca, setModoBusca] = useState('exata'); // 'exata' | 'ideia'
@@ -101,6 +106,9 @@ export default function Galeria() {
       for (const { campo } of FILTROS) {
         if (filtros[campo]) lista = lista.filter((ad) => String(ad[campo]) === filtros[campo]);
       }
+      // Filtro por tag no modo semântico: client-side, sobre o conjunto
+      // pequeno já ranqueado — igualdade exata do elemento do array.
+      if (tagFiltro) lista = lista.filter((ad) => (ad.tags || []).includes(tagFiltro));
       return lista;
     }
 
@@ -120,6 +128,11 @@ export default function Galeria() {
       for (const { campo } of FILTROS) {
         if (filtros[campo]) q = q.eq(campo, filtros[campo]);
       }
+
+      // Filtro por tag no banco: `tags @> array[tagFiltro]` (contains) — o
+      // array precisa CONTER o elemento exato (igualdade case-sensitive, com
+      // a caixa como armazenada), não substring. Usa o mesmo AND dos demais.
+      if (tagFiltro) q = q.contains('tags', [tagFiltro]);
 
       if (ordenacao === 'duracao') {
         q = q.order('duracao_segundos', { ascending: false, nullsFirst: false });
@@ -149,13 +162,14 @@ export default function Galeria() {
 
     buscar();
     return () => { cancelado = true; };
-  }, [filtros, busca, ordenacao, buscaSemantica]);
+  }, [filtros, busca, ordenacao, buscaSemantica, tagFiltro]);
 
   const qtdFiltrosAtivos = Object.values(filtros).filter(Boolean).length;
-  const temFiltroAtivo = Boolean(busca) || qtdFiltrosAtivos > 0;
+  const temFiltroAtivo = Boolean(busca) || Boolean(tagFiltro) || qtdFiltrosAtivos > 0;
 
   function limparFiltros() {
     setFiltros(FILTROS_VAZIOS);
+    setTagFiltro('');
     setBusca('');
     setBuscaDigitada('');
   }
@@ -243,6 +257,22 @@ export default function Galeria() {
         )}
       </div>
 
+      {/* Filtro de tag ativo: chip dispensável, fora da barra recolhível para
+          continuar visível no mobile (onde a barra fica atrás do botão
+          "Filtros"). A tag aparece com a caixa exata em que foi armazenada. */}
+      {tagFiltro && (
+        <div className="tag-filtro-ativa">
+          <span className="chip chip-tag-ativa">
+            tag: {tagFiltro}
+            <button
+              type="button"
+              aria-label={`Remover filtro da tag ${tagFiltro}`}
+              onClick={() => setTagFiltro('')}
+            >×</button>
+          </span>
+        </div>
+      )}
+
       {erro && <p className="erro">{erro}</p>}
       {carregando ? (
         <p className="estado-vazio">Carregando…</p>
@@ -264,6 +294,7 @@ export default function Galeria() {
                 ad={ad}
                 mostrarAfinidade={buscaSemantica}
                 onClick={() => setSelecionado(ad)}
+                onTagClick={setTagFiltro}
               />
             ))}
           </div>
@@ -275,6 +306,7 @@ export default function Galeria() {
           ad={selecionado}
           onFechar={() => setSelecionado(null)}
           onSaved={aoSalvarNoModal}
+          onTagClick={(tag) => { setSelecionado(null); setTagFiltro(tag); }}
         />
       )}
     </div>
