@@ -74,6 +74,20 @@ export function montarBriefing(ad) {
 
   if (ad.hook_3s) secoes.push(`HOOK (3 PRIMEIROS SEGUNDOS)\n${ad.hook_3s}`);
   if (ad.estrutura_roteiro) secoes.push(`ESTRUTURA DO ROTEIRO\n${ad.estrutura_roteiro}`);
+
+  // Descrição visual: para quem lê o briefing sem acesso ao vídeo entender o
+  // que aparece em tela. Bullets nulos são omitidos individualmente.
+  const visual = [
+    ad.resumo_visual,
+    ad.duracao_segundos != null && `- Duração: ${ad.duracao_segundos}s`,
+    ad.formato && `- Formato: ${labelDe(FORMATO, ad.formato)}`,
+    ad.tem_legenda_queimada != null &&
+      `- Legenda queimada: ${ad.tem_legenda_queimada ? 'Sim' : 'Não'}`,
+    ad.plataforma_origem &&
+      `- Plataforma de origem: ${labelDe(PLATAFORMA_ORIGEM, ad.plataforma_origem)}`,
+  ].filter(Boolean);
+  if (visual.length) secoes.push(`DESCRIÇÃO VISUAL\n${visual.join('\n')}`);
+
   if (ad.mecanismo_promessa) secoes.push(`MECANISMO / PROMESSA\n${ad.mecanismo_promessa}`);
 
   const classificacao = [
