@@ -312,6 +312,51 @@ main { padding: 14px 20px 40px; max-width: 1600px; margin: 0 auto; }
 .card-hook { margin: 0; font-size: 12.5px; line-height: 1.35; }
 .card-hook-vazio { color: var(--texto-suave); font-style: italic; }
 
+/* ---------- Tags (chips clicáveis no card e no modal) ---------- */
+/* Discretos de propósito (mesmo tom dos badges neutros): a informação
+   principal do card continua sendo o hook. Exibidas exatamente como
+   armazenadas — sem text-transform. */
+.card-tags {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px;
+  margin-top: 6px;
+  min-width: 0; /* deixa os chips encolherem em vez de estourar a largura */
+}
+
+.tag-chip {
+  background: var(--fundo);
+  border: 1px solid var(--borda);
+  border-radius: 999px;
+  padding: 1px 8px;
+  font-size: 10.5px;
+  font-weight: 600;
+  color: var(--texto-suave);
+  cursor: pointer;
+  max-width: 100%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.tag-chip:hover { border-color: var(--acento); color: var(--acento); }
+
+/* "+N" (tags além das exibidas no card) — informativo, não clicável. */
+.tag-chip-mais { cursor: default; }
+.tag-chip-mais:hover { border-color: var(--borda); color: var(--texto-suave); }
+
+.modal-tags { margin: 2px 0 10px; }
+
+/* Chip do filtro de tag ativo na galeria ("tag: SEM ATOR ×"). */
+.tag-filtro-ativa { margin: 0 0 10px; }
+.chip-tag-ativa {
+  background: var(--acento-suave);
+  color: var(--acento);
+  border-color: transparent;
+  font-weight: 600;
+  max-width: 100%;
+}
+.chip-tag-ativa button { color: inherit; }
+
 /* ---------- Modal (detail view) ---------- */
 
 .modal-backdrop {

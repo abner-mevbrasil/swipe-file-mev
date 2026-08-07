@@ -109,8 +109,10 @@ export function montarBriefing(ad) {
 /**
  * Detail view em modal: mídia à esquerda, metadados e campos manuais
  * editáveis (com estado otimista) à direita.
+ * `onTagClick(tag)`: clicar num chip de tag fecha o modal e filtra a galeria
+ * por aquela tag (quem fecha é a Galeria, dona do estado).
  */
-export default function AdModal({ ad: adInicial, onFechar, onSaved }) {
+export default function AdModal({ ad: adInicial, onFechar, onSaved, onTagClick }) {
   const [ad, setAd] = useState(adInicial);
   const [erro, setErro] = useState(null);
   const [copiado, setCopiado] = useState(false);
@@ -338,6 +340,25 @@ export default function AdModal({ ad: adInicial, onFechar, onSaved }) {
                 onBlur={salvarTags}
               />
             </label>
+
+            {/* Tags salvas como chips clicáveis (mesmos do card), exibidas
+                exatamente como armazenadas; clicar fecha o modal e filtra a
+                galeria pela tag (igualdade exata do elemento do array). */}
+            {(ad.tags || []).length > 0 && (
+              <div className="card-tags modal-tags">
+                {ad.tags.map((tag) => (
+                  <button
+                    key={tag}
+                    type="button"
+                    className="tag-chip"
+                    title={`Filtrar a galeria pela tag "${tag}"`}
+                    onClick={() => onTagClick?.(tag)}
+                  >
+                    {tag}
+                  </button>
+                ))}
+              </div>
+            )}
 
             <div className="campo-editavel">
               <span className="campo-rotulo">Visto rodando em</span>

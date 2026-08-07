@@ -43,14 +43,19 @@ function primeirasPalavras(texto, n = 12) {
   return palavras.length > n ? `${corte}…` : corte;
 }
 
+// Quantas tags mostrar no card antes de resumir em "+N" (o modal mostra todas).
+const MAX_TAGS_NO_CARD = 3;
+
 /**
- * Card da galeria: thumbnail + badges + começo do hook.
+ * Card da galeria: thumbnail + badges + começo do hook + tags.
  * `mostrarAfinidade` (busca "Por ideia"): exibe um badge discreto com a
  * similaridade de cosseno do resultado em percentual, ex.: "87% afim".
+ * `onTagClick(tag)`: clicar num chip de tag filtra a galeria por aquela tag.
  */
-export default function AdCard({ ad, onClick, mostrarAfinidade = false }) {
+export default function AdCard({ ad, onClick, mostrarAfinidade = false, onTagClick }) {
   const proprio = ad.origem === 'proprio';
   const hook = primeirasPalavras(ad.hook_3s);
+  const tags = ad.tags || [];
   const afinidade = mostrarAfinidade && typeof ad.similarity === 'number'
     ? Math.round(ad.similarity * 100)
     : null;
@@ -98,6 +103,30 @@ export default function AdCard({ ad, onClick, mostrarAfinidade = false }) {
           <p className="card-hook">{hook}</p>
         ) : (
           <p className="card-hook card-hook-vazio">{ad.file_name || 'sem hook'}</p>
+        )}
+        {/* Tags como chips clicáveis, exibidas EXATAMENTE como armazenadas
+            (sem mexer na caixa — as dele são MAIÚSCULAS); clicar filtra a
+            galeria por igualdade exata do elemento do array. stopPropagation
+            para o clique não abrir o modal junto. */}
+        {tags.length > 0 && (
+          <div className="card-tags">
+            {tags.slice(0, MAX_TAGS_NO_CARD).map((tag) => (
+              <button
+                key={tag}
+                type="button"
+                className="tag-chip"
+                title={`Filtrar pela tag "${tag}"`}
+                onClick={(e) => { e.stopPropagation(); onTagClick?.(tag); }}
+              >
+                {tag}
+              </button>
+            ))}
+            {tags.length > MAX_TAGS_NO_CARD && (
+              <span className="tag-chip tag-chip-mais" title={tags.slice(MAX_TAGS_NO_CARD).join(', ')}>
+                +{tags.length - MAX_TAGS_NO_CARD}
+              </span>
+            )}
+          </div>
         )}
       </div>
     </article>
