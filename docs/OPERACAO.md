@@ -106,21 +106,30 @@ Por que salvei: …
 
 Campos vazios são omitidos — o bloco só traz o que existe no registro.
 
-## Estrutura do roteiro (template com colchetes)
+## Estrutura do roteiro (arquitetura coringa)
 
-No detalhe de cada anúncio, a seção **Estrutura do roteiro** mostra o roteiro
-reescrito como template reutilizável: a mesma sequência de trechos, mas com
-tudo que é específico do anúncio (marca, produto, números, promessas, público)
-trocado por placeholders entre colchetes, ex.:
-`[PERGUNTA provocativa sobre a DOR do público]… [MECANISMO em 1 frase]…
-[CTA com urgência]`. Os colchetes marcam o que trocar/adaptar ao reutilizar a
-estrutura num anúncio seu — o botão **Copiar** leva o template inteiro.
+No detalhe de cada anúncio, a seção **Estrutura do roteiro** mostra a
+**arquitetura persuasiva "coringa"** do anúncio — não um resumo do que
+acontece nele: cada bloco nomeia a função narrativa e o gatilho psicológico,
+no formato `[FUNÇÃO NARRATIVA — gatilho psicológico: instrução do que
+encaixar]`, e tudo que é específico do nicho (produto, marca, persona,
+cenário) vira um `{PLACEHOLDER}` descritivo entre chaves, ex.:
+`[HOOK — medo de julgamento social: abre com uma crítica que o público teme
+receber sobre {COMPORTAMENTO QUE FINGE}]`. A promessa do campo é ser
+transplantável: a mesma estrutura serve para vender qualquer produto em
+qualquer nicho — o botão **Copiar** leva a arquitetura inteira.
 
 O campo é preenchido automaticamente na ingestão. Anúncios salvos antes do
 campo existir também são completados sozinhos: o próprio trigger de 30
 minutos preenche as pendências em lotes pequenos (veja "Backfills
 automáticos" abaixo). Se quiser acelerar um acervo grande, rode
 `backfillEstruturas()` manualmente no Apps Script — mas não é necessário.
+
+Para **regenerar estruturas antigas** (geradas antes do prompt coringa), rode
+`update public.ads set estrutura_roteiro = null;` no SQL Editor do Supabase —
+o robô de 30 minutos regenera aos poucos (ou rode `backfillEstruturas()`
+manual para acelerar; lembre que cada regeneração entra na cota diária do
+Gemini).
 
 ## Backfills automáticos (miniaturas, estruturas e embeddings)
 
