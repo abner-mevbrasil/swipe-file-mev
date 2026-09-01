@@ -777,7 +777,15 @@ function uploadParaGemini_(cfg, file, mime) {
     info = JSON.parse(res.getContentText());
   }
   if (info.state !== 'ACTIVE') {
-    throw new Error('Arquivo no Gemini não ficou ACTIVE (estado: ' + info.state + ').');
+    var errEstado = new Error('Arquivo no Gemini não ficou ACTIVE (estado: ' + info.state + ').');
+    if (info.state === 'PROCESSING') {
+      // Ainda processando após o timeout do poll: transitório — o arquivo
+      // fica no Inbox e a próxima rodada tenta de novo. Estado FAILED segue
+      // permanente (vai a Falhas): senão um arquivo que o Gemini não consegue
+      // processar reciclaria no Inbox para sempre, travando o pipeline.
+      errEstado.erroTransitorio = true;
+    }
+    throw errEstado;
   }
   return { uri: info.uri, mimeType: info.mimeType || mime };
 }
