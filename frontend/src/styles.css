@@ -569,6 +569,147 @@ main { padding: 14px 20px 40px; max-width: 1600px; margin: 0 auto; }
   padding: 10px;
 }
 
+/* ---------- Nuvem de palavras ---------- */
+
+.nuvem { display: flex; flex-direction: column; }
+
+.barra-filtros-nuvem { margin-top: 10px; }
+
+.filtro-busca input { min-width: 180px; }
+
+/* Nuvem clicável: spans em flex-wrap, tamanho de fonte inline (escala raiz
+   quadrada calculada em JS) — sem lib de word-cloud, sem rotação, só CSS. */
+.nuvem-spans {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 4px 14px;
+  padding: 12px 4px 20px;
+}
+
+.termo-cloud {
+  background: none;
+  border: none;
+  padding: 2px 3px;
+  border-radius: 4px;
+  line-height: 1.3;
+  font-weight: 600;
+  color: var(--texto-suave);
+  max-width: 100%;
+  overflow-wrap: anywhere;
+  text-align: left;
+}
+.termo-cloud:hover, .termo-cloud:focus-visible {
+  background: var(--acento-suave);
+  color: var(--acento);
+  outline: none;
+}
+/* Tiers de ênfase pelo RANKING (não uma escala de cor nova) — o tamanho já
+   carrega a magnitude; a cor só reforça o topo do ranking pra guiar o olho. */
+.termo-cloud-medio { color: var(--texto); }
+.termo-cloud-alto { color: var(--acento); font-weight: 700; }
+
+/* ---------- Grupos (clusters) ---------- */
+
+.grupos-lista { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 6px; }
+
+.grupo-card {
+  background: var(--superficie);
+  border: 1px solid var(--borda);
+  border-radius: var(--raio);
+  box-shadow: var(--sombra);
+  overflow: hidden;
+}
+
+.grupo-cabecalho {
+  width: 100%;
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  background: none;
+  border: none;
+  padding: 10px 14px;
+  text-align: left;
+  font: inherit;
+}
+
+.grupo-nome { flex: 1; font-weight: 600; overflow-wrap: anywhere; }
+.grupo-seta { color: var(--texto-suave); font-size: 11px; }
+
+.grupo-termos {
+  border-top: 1px solid var(--borda);
+  padding: 4px 10px;
+  background: var(--fundo);
+}
+
+/* ---------- Painel do termo (vídeos + trechos) ---------- */
+
+.painel-termo {
+  position: relative;
+  background: var(--superficie);
+  border-radius: var(--raio);
+  width: min(720px, 100%);
+  max-height: min(88vh, calc(100vh - 40px));
+  overflow-y: auto;
+  padding: 20px;
+}
+
+.painel-termo-titulo { margin: 0 0 10px; font-size: 18px; padding-right: 30px; }
+
+.estado-vazio-mini { color: var(--texto-suave); font-size: 12px; padding: 8px 0; }
+
+.lista-videos-termo { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 6px; }
+
+.video-do-termo {
+  border: 1px solid var(--borda);
+  border-radius: 6px;
+  overflow: hidden;
+}
+
+.video-do-termo-cabecalho {
+  width: 100%;
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  background: none;
+  border: none;
+  padding: 9px 12px;
+  text-align: left;
+  font: inherit;
+}
+
+.video-do-termo-titulo { flex: 1; font-weight: 600; overflow-wrap: anywhere; }
+.video-do-termo-meta { color: var(--texto-suave); font-size: 12px; white-space: nowrap; font-variant-numeric: tabular-nums; }
+.video-do-termo-seta { color: var(--texto-suave); font-size: 11px; }
+
+.video-do-termo-trechos {
+  border-top: 1px solid var(--borda);
+  background: var(--fundo);
+  padding: 8px 12px;
+}
+
+.lista-trechos { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 8px; }
+
+.trecho-item {
+  background: var(--superficie);
+  border: 1px solid var(--borda);
+  border-radius: 6px;
+  padding: 8px 10px;
+}
+
+.trecho-texto { margin: 0 0 6px; font-size: 13px; line-height: 1.5; }
+
+.termo-destacado {
+  background: var(--acento-suave);
+  color: var(--acento);
+  border-radius: 3px;
+  padding: 0 2px;
+  font-weight: 700;
+}
+
+.trecho-link { font-size: 12px; font-weight: 600; color: var(--acento); text-decoration: none; }
+.trecho-link:hover { text-decoration: underline; }
+
 /* ---------- Fila de pendências ---------- */
 
 .lista-pendencias {
@@ -648,7 +789,9 @@ main { padding: 14px 20px 40px; max-width: 1600px; margin: 0 auto; }
   .barra-filtros.aberta { display: flex; }
   /* Selects lado a lado em pares — mais rápidos de varrer que uma coluna. */
   .barra-filtros .filtro { flex: 1 1 40%; }
-  .barra-filtros .filtro select { width: 100%; min-height: 42px; }
+  .barra-filtros .filtro select,
+  .barra-filtros .filtro input { width: 100%; min-height: 42px; }
+  .barra-filtros .filtro-busca { flex: 1 1 100%; }
 
   .modal {
     grid-template-columns: 1fr;
@@ -662,6 +805,13 @@ main { padding: 14px 20px 40px; max-width: 1600px; margin: 0 auto; }
   .modal-lateral { overflow-y: visible; max-height: none; }
   .pendencia { flex-direction: column; }
   .pendencia-thumb { width: 100%; aspect-ratio: 16 / 9; }
+
+  /* Nuvem: cabeçalhos de vídeo/grupo empilhados em vez de lado a lado (o
+     teto da escala de fonte em si é reduzido em JS, ver Nuvem.jsx). */
+  .nuvem-spans { gap: 6px 10px; }
+  .video-do-termo-cabecalho, .grupo-cabecalho { flex-wrap: wrap; }
+  .video-do-termo-meta { order: 3; flex: 1 1 100%; }
+  .painel-termo { padding: 16px; max-height: calc(100vh - 24px); }
 }
 
 /* Telefones (uma mão, dedo — alvos >= 40px e nada estourando a largura). */
