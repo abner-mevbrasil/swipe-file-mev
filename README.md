@@ -190,6 +190,43 @@ O backfill das transcrições via Gemini respeita o orçamento diário
 manual em português no YouTube nem consome esse orçamento: a legenda é
 baixada direto, sem chamar o Gemini.
 
+## Nuvem de Palavras — Fase 2 (análise de padrões)
+
+Segunda fase: extrai os PADRÕES das transcrições que a Fase 1 deixou no banco
+— palavras e frases (1 a 5 palavras) que se repetem, agrupadas por tema
+semelhante (cluster semântico via embedding) — para alimentar a futura aba
+"Nuvem de Palavras" (Fase 3, ainda não implementada; esta fase só deixa os
+termos extraídos e agrupados no banco). Migration
+[`010_analise_padroes.sql`](supabase/migrations/010_analise_padroes.sql)
+(tabelas `video_termos`, `clusters`, `cluster_termos`, `stopwords_pt`, view
+`termos_globais`) + [`apps-script/YouTubeAnalise.gs`](apps-script/YouTubeAnalise.gs).
+
+Passo a passo:
+
+1. **Migration**: cole
+   [`supabase/migrations/010_analise_padroes.sql`](supabase/migrations/010_analise_padroes.sql)
+   no SQL Editor do Supabase e execute (DEPOIS da 009 — ou deixe o workflow
+   de migrations aplicar, se o secret `SUPABASE_DB_URL` já estiver
+   configurado). **Troque o e-mail das policies de RLS** pelo mesmo e-mail
+   já usado nas migrations 001 e 009, se ainda não tiver trocado lá.
+2. **Novo arquivo**: crie outro arquivo `.gs` no MESMO projeto Apps Script
+   do `Code.gs` e do `YouTubeIngest.gs` (não mexe em nenhum dos dois) e cole
+   o conteúdo de
+   [`apps-script/YouTubeAnalise.gs`](apps-script/YouTubeAnalise.gs).
+3. **Script Properties**: nenhuma nova — reaproveita `GEMINI_API_KEY`,
+   `SUPABASE_URL`, `SUPABASE_SERVICE_KEY`, `GEMINI_MODEL` e
+   `EMBEDDING_MODEL` (as mesmas do `Code.gs`).
+4. **Instalar o trigger**: selecione `configurarGatilhosAnalise` no menu
+   suspenso do editor e clique em **Executar** (uma única vez). Instala
+   `analisarPadroes` a cada 30 min — rodar de novo não duplica.
+
+Não precisa rodar nada manualmente além do passo 4: a análise acompanha o
+backfill da Fase 1 automaticamente — conforme cada vídeo termina de ser
+transcrito (`status_transcricao = 'concluida'`), ele entra sozinho na fila de
+`analisarPadroes()` na rodada seguinte do trigger. Sem vídeo transcrito ainda,
+o trigger simplesmente não tem o que processar naquela rodada (log "nenhum
+vídeo pendente") e tenta de novo 30 min depois.
+
 ## Critérios de aceite (checklist de validação)
 
 - [ ] Arquivo de vídeo solto no `Inbox` aparece na galeria em até ~35 min,
@@ -231,10 +268,11 @@ baixada direto, sem chamar o Gemini.
 
 ```
 README.md                        ← este arquivo
-supabase/migrations/             ← schema, FTS pt-BR, RLS, pgvector (001..009)
+supabase/migrations/             ← schema, FTS pt-BR, RLS, pgvector (001..010)
 supabase/functions/busca-semantica/ ← Edge Function da busca "Por ideia"
 apps-script/Code.gs              ← ingestão de anúncios (colar no script.google.com)
 apps-script/YouTubeIngest.gs     ← ingestão de vídeos do YouTube (Nuvem de Palavras, Fase 1)
+apps-script/YouTubeAnalise.gs    ← análise de padrões dos vídeos (Nuvem de Palavras, Fase 2)
 apps-script/README.md            ← instalação passo a passo (anúncios)
 frontend/                        ← app React + Vite (galeria)
 docs/OPERACAO.md                 ← operação do dia a dia
