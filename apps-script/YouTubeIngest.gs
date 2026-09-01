@@ -32,8 +32,12 @@
  *           orçamento).
  *        c. Grava `videos.transcricao` (texto completo) + os trechos em
  *           `video_trechos` + status 'concluida' e a fonte usada. Vídeo sem
- *           fala identificável → 'sem_transcricao'. Erro em qualquer etapa →
- *           'erro' + `erro_transcricao`, SEM travar o restante do lote.
+ *           fala identificável → 'sem_transcricao'. Erro PERMANENTE em
+ *           qualquer etapa → 'erro' + `erro_transcricao`, SEM travar o
+ *           restante do lote. Erro TRANSITÓRIO do Gemini (cota 429 ou
+ *           instabilidade 5xx/UNAVAILABLE) que persista após a única
+ *           retentativa de 20 s → o vídeo volta a 'pendente' e a rodada
+ *           encerra graciosamente (mesmo padrão do Code.gs).
  *      Usa LockService para não deixar duas execuções do trigger rodarem
  *      juntas. Para quando faltar menos de 60 s para os 5 min de orçamento
  *      de execução — o restante fica para a próxima rodada (30 min depois).
@@ -75,7 +79,9 @@ var YT_DAILY_BUDGET_MIN_PADRAO = 460;         // minutos de vídeo/dia UTC trans
                                               // via Gemini; sobrescrevível por
                                               // YT_DAILY_BUDGET_MIN
 var GEMINI_BASE_YT = 'https://generativelanguage.googleapis.com';
-var YT_ESPERA_COTA_MS = 20 * 1000;            // mesma espera do Code.gs após um 429
+var YT_ESPERA_TRANSITORIA_MS = 20 * 1000;     // mesma espera do Code.gs após um erro
+                                              // transitório do Gemini (429 de cota ou
+                                              // 5xx/UNAVAILABLE de instabilidade)
 var YT_LIMITE_EXECUCAO_MS = 5 * 60 * 1000;    // orçamento de execução da rodada
 var YT_MARGEM_EXECUCAO_MS = 60 * 1000;        // para faltando isso, encerra a rodada
 var YT_LOTE_PENDENTES = 30;                   // vídeos pendentes buscados por rodada
@@ -291,16 +297,24 @@ function processarTranscricoes() {
     Logger.log('Transcrevendo: %s vídeo(s) pendente(s) nesta rodada (orçamento restante do dia: %s min).',
       String(pendentes.length), orcamentoRestanteMin.toFixed(1));
 
+    var prazo = inicio + YT_LIMITE_EXECUCAO_MS - YT_MARGEM_EXECUCAO_MS;
     var contagem = { concluida: 0, sem_transcricao: 0, erro: 0, pulado_orcamento: 0 };
     for (var i = 0; i < pendentes.length; i++) {
-      if (Date.now() - inicio > YT_LIMITE_EXECUCAO_MS - YT_MARGEM_EXECUCAO_MS) {
+      if (Date.now() > prazo) {
         Logger.log('Perto do limite de execução da rodada; o restante fica para a próxima (30 min).');
         break;
       }
       var video = pendentes[i];
-      var resultado = processarUmVideo_(cfg, video, orcamentoRestanteMin);
+      var resultado = processarUmVideo_(cfg, video, orcamentoRestanteMin, prazo);
       orcamentoRestanteMin = resultado.orcamentoRestanteMin;
       contagem[resultado.status] = (contagem[resultado.status] || 0) + 1;
+      if (resultado.status === 'gemini_indisponivel') {
+        // Erro transitório persistente (cota ou instabilidade tipo 503):
+        // encerra a rodada SEM marcar nada como erro — os vídeos restantes
+        // continuam pendentes e entram na próxima rodada (30 min).
+        Logger.log('Gemini indisponível (cota ou instabilidade) — encerrando a rodada; os vídeos restantes ficam pendentes para a próxima.');
+        break;
+      }
     }
 
     Logger.log('Rodada concluída: %s concluídos, %s sem transcrição, %s com erro, %s pulados por orçamento.',
@@ -332,11 +346,14 @@ function buscarVideosPendentes_(cfg, limite) {
 
 /**
  * Processa um único vídeo: legenda manual → fallback Gemini → grava
- * resultado. Todo caminho (inclusive erro) termina em exatamente um status
- * final gravado no Supabase; erro num vídeo NUNCA para o lote — quem chama
- * segue para o próximo.
+ * resultado. Todo caminho termina em exatamente um status final gravado no
+ * Supabase; erro PERMANENTE num vídeo NUNCA para o lote — quem chama segue
+ * para o próximo. Exceção: erro TRANSITÓRIO do Gemini (cota ou instabilidade
+ * tipo 503) que persista após a retentativa NÃO marca 'erro' — o vídeo volta
+ * a 'pendente' e o status 'gemini_indisponivel' avisa o chamador para
+ * encerrar a rodada (a próxima tenta de novo).
  */
-function processarUmVideo_(cfg, video, orcamentoRestanteMin) {
+function processarUmVideo_(cfg, video, orcamentoRestanteMin, prazo) {
   marcarTranscrevendo_(cfg, video.id);
   try {
     var trechos = tentarLegendaManual_(video.youtube_id);
@@ -354,7 +371,7 @@ function processarUmVideo_(cfg, video, orcamentoRestanteMin) {
         atualizarVideo_(cfg, video.id, { status_transcricao: 'pendente' });
         return { status: 'pulado_orcamento', orcamentoRestanteMin: orcamentoRestanteMin };
       }
-      trechos = transcreverComGeminiComRetry_(cfg, video);
+      trechos = transcreverComGeminiComRetry_(cfg, video, prazo);
       fonte = 'gemini';
       orcamentoRestanteMin = debitarOrcamentoDiario_(cfg, duracaoMin);
     }
@@ -363,6 +380,12 @@ function processarUmVideo_(cfg, video, orcamentoRestanteMin) {
     var statusFinal = (trechos && trechos.length) ? 'concluida' : 'sem_transcricao';
     return { status: statusFinal, orcamentoRestanteMin: orcamentoRestanteMin };
   } catch (e) {
+    if (e && e.erroTransitorio) {
+      Logger.log('Gemini instável — "%s" volta a pendente para a próxima rodada.',
+        video.titulo || video.youtube_id);
+      atualizarVideo_(cfg, video.id, { status_transcricao: 'pendente' });
+      return { status: 'gemini_indisponivel', orcamentoRestanteMin: orcamentoRestanteMin };
+    }
     Logger.log('Falha ao transcrever "%s": %s', video.titulo || video.youtube_id, e.message);
     atualizarVideo_(cfg, video.id, {
       status_transcricao: 'erro',
@@ -466,18 +489,26 @@ var YT_PROMPT_TRANSCRICAO = [
 ].join('\n');
 
 /**
- * Chama o Gemini com 1 retentativa específica para cota esgotada (mesmo
- * padrão do Code.gs): 429 → espera YT_ESPERA_COTA_MS e tenta 1 vez de novo;
- * qualquer outro erro (ou a 2ª falha por cota) sobe para quem chamou.
+ * Chama o Gemini com 1 retentativa específica para erro TRANSITÓRIO (mesmo
+ * padrão do Code.gs): cota 429 ou instabilidade 5xx/UNAVAILABLE → espera
+ * YT_ESPERA_TRANSITORIA_MS (se couber no prazo da rodada) e tenta 1 vez de
+ * novo; qualquer outro erro (ou a 2ª falha transitória) sobe para quem
+ * chamou — o erro transitório sobe com a marca erroTransitorio, para o
+ * chamador deixar o vídeo pendente em vez de marcá-lo com erro.
  */
-function transcreverComGeminiComRetry_(cfg, video) {
+function transcreverComGeminiComRetry_(cfg, video, prazo) {
   try {
     return chamarGeminiTranscricao_(cfg, video);
   } catch (e) {
-    if (e && e.cotaEsgotada) {
-      Logger.log('Cota do Gemini atingida (429) transcrevendo "%s"; aguardando %s s para 1 retentativa.',
-        video.titulo || video.youtube_id, String(YT_ESPERA_COTA_MS / 1000));
-      Utilities.sleep(YT_ESPERA_COTA_MS);
+    if (e && e.erroTransitorio) {
+      if (prazo && Date.now() + YT_ESPERA_TRANSITORIA_MS > prazo) {
+        Logger.log('Erro transitório do Gemini transcrevendo "%s" e sem tempo para retentativa nesta rodada.',
+          video.titulo || video.youtube_id);
+        throw e;
+      }
+      Logger.log('Erro transitório do Gemini (cota ou instabilidade) transcrevendo "%s"; aguardando %s s para 1 retentativa.',
+        video.titulo || video.youtube_id, String(YT_ESPERA_TRANSITORIA_MS / 1000));
+      Utilities.sleep(YT_ESPERA_TRANSITORIA_MS);
       return chamarGeminiTranscricao_(cfg, video);
     }
     throw e;
@@ -525,13 +556,23 @@ function chamarGeminiTranscricao_(cfg, video) {
   return parseJsonArrayDefensivo_(texto);
 }
 
-/** Mesmo contrato do lancarErroGemini_ do Code.gs (cotaEsgotada em 429/RESOURCE_EXHAUSTED). */
+/**
+ * Mesmo contrato do lancarErroGemini_ do Code.gs: erroTransitorio=true para
+ * cota esgotada (429/RESOURCE_EXHAUSTED) e instabilidade do serviço
+ * (500/502/503/504, UNAVAILABLE/INTERNAL — ex.: 503 "This model is currently
+ * experiencing high demand"). O resto é permanente e sobe sem a marca.
+ */
 function lancarErroGeminiYT_(etapa, res) {
   var code = res.getResponseCode();
   var body = res.getContentText() || '';
   var err = new Error(etapa + ' falhou (' + code + '): ' + body.slice(0, 500));
-  if (code === 429 || body.indexOf('RESOURCE_EXHAUSTED') !== -1) {
-    err.cotaEsgotada = true;
+  var transitorio =
+    code === 429 || code === 500 || code === 502 || code === 503 || code === 504 ||
+    body.indexOf('RESOURCE_EXHAUSTED') !== -1 ||
+    body.indexOf('UNAVAILABLE') !== -1 ||
+    body.indexOf('"INTERNAL"') !== -1;
+  if (transitorio) {
+    err.erroTransitorio = true;
   }
   throw err;
 }

@@ -10,15 +10,22 @@
  *      chamada ao modelo flash com prompt de transcrição + classificação.
  *   4. Parsing defensivo do JSON (1 retry). Falhou de novo →
  *      processing_status='gemini_error' + move para Falhas.
- *   5. Cota do Gemini esgotada (HTTP 429): espera 20 s e tenta 1 vez de novo.
- *      Se continuar esgotada, encerra a rodada SEM registrar nem mover nada —
- *      os arquivos ficam no Inbox e entram nas próximas rodadas do trigger.
+ *   5. Erro TRANSITÓRIO do Gemini — cota esgotada (HTTP 429/RESOURCE_EXHAUSTED)
+ *      ou instabilidade do serviço (HTTP 500/502/503/504, status UNAVAILABLE/
+ *      INTERNAL, ex.: "model is currently experiencing high demand") — em
+ *      QUALQUER chamada (upload start, upload, poll, generateContent,
+ *      embeddings): espera 20 s e tenta 1 vez de novo (se couber no orçamento
+ *      de tempo). Se continuar falhando de forma transitória, encerra a rodada
+ *      SEM registrar nem mover nada — os arquivos ficam no Inbox e entram nas
+ *      próximas rodadas do trigger. Só erros PERMANENTES (400 inválido, 404 de
+ *      modelo, bloqueio de segurança, JSON inválido após retry) vão a Falhas.
  *   6. Captura a miniatura do Drive como data URI (thumb_base64) — o front
  *      não consegue carregar a URL de thumbnail do Drive como <img> porque o
  *      navegador bloqueia cookies third-party. Tenta getThumbnail() e, se
  *      vier vazio (caso comum em vídeos), busca o thumbnailLink pela Drive
- *      API v3 com o token OAuth do próprio script. Falha na miniatura NUNCA
- *      derruba o arquivo: grava null e segue.
+ *      API v3 com o token OAuth do próprio script. Miniatura grande demais
+ *      (base64 > 500k chars): tenta a versão menor (=s220) antes de desistir.
+ *      Falha na miniatura NUNCA derruba o arquivo: grava null e segue.
  *   7. Gera o EMBEDDING do anúncio (API de embeddings do Gemini) a partir de
  *      transcrição + hook + mecanismo + resumo visual — é o que alimenta a
  *      busca semântica ("por ideia") do front. Falha no embedding NUNCA
@@ -77,10 +84,17 @@ var GEMINI_BASE = 'https://generativelanguage.googleapis.com';
 var MAX_FILE_BYTES = 50 * 1024 * 1024; // 50 MB (limite também do UrlFetchApp)
 var TIME_BUDGET_MS = 5 * 60 * 1000;    // para o script antes do limite de execução;
                                        // o que sobrar fica para a próxima rodada
-var ESPERA_COTA_MS = 20 * 1000;        // espera após um 429 de cota do Gemini antes
-                                       // da única retentativa (a API pede ~15 s)
-var MAX_THUMB_BASE64_CHARS = 500 * 1000; // miniatura em base64 acima disso → grava null
-                                         // (evita inflar a linha e a resposta da API)
+var ESPERA_TRANSITORIA_MS = 20 * 1000; // espera após um erro TRANSITÓRIO do Gemini
+                                       // (429 de cota ou 5xx/UNAVAILABLE de
+                                       // instabilidade) antes da única retentativa
+                                       // (a API pede ~15 s no caso de cota)
+var MAX_THUMB_BASE64_CHARS = 500 * 1000; // miniatura em base64 acima disso → tenta a
+                                         // versão menor (=s220) da Drive API; se ela
+                                         // também estourar, grava null (evita inflar
+                                         // a linha e a resposta da API)
+var THUMB_TAMANHO_PADRAO = 400;          // lado maior (px) pedido à Drive API (=s400)
+var THUMB_TAMANHO_REDUZIDO = 220;        // fallback quando a miniatura padrão estoura
+                                         // MAX_THUMB_BASE64_CHARS
 
 // Backfills oportunistas dentro da rodada do trigger: lotes pequenos, para
 // uma única rodada nunca estourar o orçamento de tempo — a convergência vem
@@ -265,11 +279,12 @@ function setupTrigger() {
  */
 function processInbox() {
   var inicio = Date.now();
+  var prazo = inicio + TIME_BUDGET_MS;
   var cfg = getConfig_();
   var inbox = DriveApp.getFolderById(cfg.FOLDER_INBOX_ID);
   var files = inbox.getFiles();
   var processados = 0;
-  var cotaEsgotada = false;
+  var geminiIndisponivel = false;
 
   while (files.hasNext()) {
     if (Date.now() - inicio > TIME_BUDGET_MS) {
@@ -289,12 +304,14 @@ function processInbox() {
     }
 
     try {
-      var resultado = processarArquivo_(cfg, file, mediaType, mime);
-      if (resultado && resultado.cotaEsgotada) {
-        // A cota se recompõe sozinha (por minuto ou no dia seguinte); o trigger
-        // de 30 min retoma de onde parou, sem registrar falha nem mover nada.
-        Logger.log('Cota do Gemini esgotada — os arquivos restantes ficam no Inbox e serão processados nas próximas rodadas.');
-        cotaEsgotada = true;
+      var resultado = processarArquivo_(cfg, file, mediaType, mime, prazo);
+      if (resultado && resultado.erroTransitorio) {
+        // Erro transitório (cota esgotada ou instabilidade tipo 503): resolve
+        // sozinho com o tempo; o trigger de 30 min retoma de onde parou, sem
+        // registrar falha nem mover nada.
+        Logger.log('Gemini instável — %s fica no Inbox para a próxima rodada.', file.getName());
+        Logger.log('Encerrando a rodada: os arquivos restantes também ficam no Inbox e serão processados nas próximas rodadas.');
+        geminiIndisponivel = true;
         break;
       }
       processados++;
@@ -306,7 +323,7 @@ function processInbox() {
 
   Logger.log('Rodada concluída. Arquivos processados: %s', String(processados));
 
-  rodarBackfillsOportunistas_(cfg, inicio, cotaEsgotada);
+  rodarBackfillsOportunistas_(cfg, inicio, geminiIndisponivel);
 }
 
 /**
@@ -320,11 +337,12 @@ function processInbox() {
  *     processamento do Inbox (que já terminou) nem a outra fase.
  *   - Só inicia uma fase com pelo menos BACKFILL_AUTO_MIN_RESTANTE_MS
  *     sobrando do orçamento da rodada (margem de segurança).
- *   - Se a cota do Gemini já esgotou durante o Inbox, a fase de estruturas
- *     (que chama o Gemini) nem tenta — seria mais um 429 na certa. A fase de
- *     miniaturas roda mesmo assim: ela não usa o Gemini.
+ *   - Se o Gemini já se mostrou indisponível durante o Inbox (cota esgotada
+ *     ou instabilidade tipo 503), a fase de estruturas (que chama o Gemini)
+ *     nem tenta — seria mais um erro na certa. A fase de miniaturas roda
+ *     mesmo assim: ela não usa o Gemini.
  */
-function rodarBackfillsOportunistas_(cfg, inicio, cotaEsgotada) {
+function rodarBackfillsOportunistas_(cfg, inicio, geminiIndisponivel) {
   var prazo = inicio + TIME_BUDGET_MS;
 
   // Fase (a): miniaturas pendentes — só Drive API, sem Gemini.
@@ -340,8 +358,8 @@ function rodarBackfillsOportunistas_(cfg, inicio, cotaEsgotada) {
 
   // Fase (b): estruturas de roteiro pendentes — chamadas só de texto ao Gemini.
   try {
-    if (cotaEsgotada) {
-      Logger.log('Backfill de estruturas: pulado nesta rodada (cota do Gemini esgotada durante o Inbox).');
+    if (geminiIndisponivel) {
+      Logger.log('Backfill de estruturas: pulado nesta rodada (Gemini indisponível durante o Inbox — cota ou instabilidade).');
     } else if (prazo - Date.now() < BACKFILL_AUTO_MIN_RESTANTE_MS) {
       Logger.log('Backfill de estruturas: sem tempo restante nesta rodada; fica para a próxima.');
     } else {
@@ -353,7 +371,8 @@ function rodarBackfillsOportunistas_(cfg, inicio, cotaEsgotada) {
 
   // Fase (c): embeddings pendentes — chamadas à API de embeddings do Gemini.
   // Roda mesmo com a cota de generateContent esgotada: a cota de embedContent
-  // é SEPARADA (e bem mais generosa); um 429 aqui é tratado dentro da fase.
+  // é SEPARADA (e bem mais generosa); um erro transitório aqui (429 ou
+  // instabilidade) é tratado dentro da fase, que encerra graciosamente.
   try {
     if (prazo - Date.now() < BACKFILL_AUTO_MIN_RESTANTE_MS) {
       Logger.log('Backfill de embeddings: sem tempo restante nesta rodada; fica para a próxima.');
@@ -370,10 +389,14 @@ function rodarBackfillsOportunistas_(cfg, inicio, cotaEsgotada) {
  * destes estados:
  *   - movido para Processados + registro 'ok';
  *   - movido para Falhas + registro de falha;
- *   - deixado no Inbox sem registro novo, retornando { cotaEsgotada: true }
- *     para o chamador encerrar a rodada (cota do Gemini esgotada).
+ *   - deixado no Inbox sem registro novo, retornando { erroTransitorio: true }
+ *     para o chamador encerrar a rodada (Gemini indisponível: cota esgotada
+ *     ou instabilidade transitória tipo 503).
+ *
+ * `prazo` (timestamp ms) é o orçamento de tempo da rodada: a espera antes da
+ * retentativa de erro transitório só acontece se couber nele.
  */
-function processarArquivo_(cfg, file, mediaType, mime) {
+function processarArquivo_(cfg, file, mediaType, mime, prazo) {
   var fileId = file.getId();
   var fileName = file.getName();
   Logger.log('Processando: %s (%s)', fileName, mime);
@@ -404,22 +427,27 @@ function processarArquivo_(cfg, file, mediaType, mime) {
   }
 
   // Upload para a Gemini File API + classificação (com 1 retry no parse).
-  // Cota esgotada (429) NÃO é falha do arquivo: espera 20 s (dentro do budget
-  // de tempo da rodada) e tenta 1 vez de novo; se continuar esgotada, sinaliza
-  // ao chamador e deixa o arquivo intocado no Inbox.
+  // Erro TRANSITÓRIO (cota 429 ou instabilidade 5xx/UNAVAILABLE) NÃO é falha
+  // do arquivo: espera 20 s (se couber no budget de tempo da rodada) e tenta
+  // 1 vez de novo; se continuar transitório, sinaliza ao chamador e deixa o
+  // arquivo intocado no Inbox.
   var classificacao = null;
   try {
     classificacao = analisarComGemini_(cfg, file, mime);
   } catch (e) {
-    if (e && e.cotaEsgotada) {
-      Logger.log('Cota do Gemini atingida (429); aguardando %s s para uma única retentativa: %s',
-        String(ESPERA_COTA_MS / 1000), fileName);
-      Utilities.sleep(ESPERA_COTA_MS);
+    if (e && e.erroTransitorio) {
+      if (prazo && Date.now() + ESPERA_TRANSITORIA_MS > prazo) {
+        Logger.log('Erro transitório do Gemini e sem tempo para retentativa nesta rodada: %s', fileName);
+        return { erroTransitorio: true };
+      }
+      Logger.log('Erro transitório do Gemini (%s); aguardando %s s para uma única retentativa: %s',
+        e.message.slice(0, 120), String(ESPERA_TRANSITORIA_MS / 1000), fileName);
+      Utilities.sleep(ESPERA_TRANSITORIA_MS);
       try {
         classificacao = analisarComGemini_(cfg, file, mime);
       } catch (e2) {
-        if (e2 && e2.cotaEsgotada) {
-          return { cotaEsgotada: true };
+        if (e2 && e2.erroTransitorio) {
+          return { erroTransitorio: true };
         }
         console.error('Falha no Gemini para "' + fileName + '": ' + e2.message);
       }
@@ -436,7 +464,8 @@ function processarArquivo_(cfg, file, mediaType, mime) {
 
   var registro = montarRegistroBase_(file, mediaType, 'ok', convencao);
   aplicarClassificacao_(registro, classificacao, mediaType);
-  // Embedding para a busca semântica. Tolerante: falha (inclusive 429) grava
+  // Embedding para a busca semântica. Tolerante: falha (inclusive erro
+  // transitório que persista após a retentativa) grava
   // null e segue — o backfill oportunista completa nas próximas rodadas.
   // Entra tanto no INSERT quanto no PATCH de reprocesso (atualizarNoSupabase_
   // não o exclui do payload).
@@ -503,16 +532,21 @@ function montarRegistroBase_(file, mediaType, status, convencao) {
  *      token OAuth que o script já tem (nenhum serviço avançado necessário).
  *      O Drive gera miniatura de vídeo no servidor; ela só não é exposta
  *      pelo getThumbnail().
- *   3. Tudo falhou → null, com log nomeando o arquivo.
+ *   3. Miniatura acima de MAX_THUMB_BASE64_CHARS → tenta a versão MENOR
+ *      (=s220) pela Drive API antes de desistir; só grava null se a pequena
+ *      também estourar o limite (ou não existir).
+ *   4. Tudo falhou → null, com log nomeando o arquivo.
  *
- * Retorna null também quando a miniatura fica grande demais. NUNCA lança
- * erro: falha de miniatura não pode derrubar o processamento do arquivo.
+ * Compartilhada entre a ingestão (montarRegistroBase_) e o backfill de
+ * miniaturas (executarBackfillThumbnails_) — o fallback vale para os dois.
+ * NUNCA lança erro: falha de miniatura não pode derrubar o processamento do
+ * arquivo.
  */
 function gerarThumbBase64_(file) {
   try {
     var blob = file.getThumbnail();
     if (!blob || blob.getBytes().length === 0) {
-      blob = buscarThumbnailPelaDriveApi_(file);
+      blob = buscarThumbnailPelaDriveApi_(file, THUMB_TAMANHO_PADRAO);
     }
     if (!blob) {
       Logger.log('Sem miniatura disponível (getThumbnail e Drive API) para: %s', file.getName());
@@ -520,9 +554,20 @@ function gerarThumbBase64_(file) {
     }
     var base64 = Utilities.base64Encode(blob.getBytes());
     if (base64.length > MAX_THUMB_BASE64_CHARS) {
-      Logger.log('Miniatura grande demais (%s chars em base64), gravando null: %s',
-        String(base64.length), file.getName());
-      return null;
+      Logger.log('Miniatura grande demais (%s chars em base64); tentando a versão menor (=s%s): %s',
+        String(base64.length), String(THUMB_TAMANHO_REDUZIDO), file.getName());
+      var blobMenor = buscarThumbnailPelaDriveApi_(file, THUMB_TAMANHO_REDUZIDO);
+      if (!blobMenor) {
+        Logger.log('Versão menor da miniatura indisponível, gravando null: %s', file.getName());
+        return null;
+      }
+      var base64Menor = Utilities.base64Encode(blobMenor.getBytes());
+      if (base64Menor.length > MAX_THUMB_BASE64_CHARS) {
+        Logger.log('Miniatura menor (=s%s) ainda grande demais (%s chars em base64), gravando null: %s',
+          String(THUMB_TAMANHO_REDUZIDO), String(base64Menor.length), file.getName());
+        return null;
+      }
+      return 'data:' + blobMenor.getContentType() + ';base64,' + base64Menor;
     }
     return 'data:' + blob.getContentType() + ';base64,' + base64;
   } catch (e) {
@@ -539,10 +584,12 @@ function gerarThumbBase64_(file) {
  * o serviço avançado do Drive nem autorizar nada de novo.
  *
  * O thumbnailLink vem assinado (costuma funcionar sem header); se o download
- * simples não devolver 200, repete UMA vez com o Bearer token. Retorna o
- * Blob da miniatura ou null.
+ * simples não devolver 200, repete UMA vez com o Bearer token. `tamanho` é o
+ * lado maior em px pedido ao Drive (sufixo =sNNN do link) — a ingestão usa
+ * THUMB_TAMANHO_PADRAO e o fallback de miniatura grande demais usa
+ * THUMB_TAMANHO_REDUZIDO. Retorna o Blob da miniatura ou null.
  */
-function buscarThumbnailPelaDriveApi_(file) {
+function buscarThumbnailPelaDriveApi_(file, tamanho) {
   var token = ScriptApp.getOAuthToken();
   var meta = UrlFetchApp.fetch(
     'https://www.googleapis.com/drive/v3/files/' + encodeURIComponent(file.getId()) +
@@ -561,9 +608,10 @@ function buscarThumbnailPelaDriveApi_(file) {
     return null;
   }
 
-  // O link vem com "=s220" no final (miniatura pequena); pede s400 para a
-  // galeria não ficar pixelada.
-  link = link.replace(/=s\d+$/, '=s400');
+  // O link vem com "=s220" no final (miniatura pequena); troca o sufixo pelo
+  // tamanho pedido — s400 na ingestão (galeria sem pixelar), s220 no fallback
+  // de miniatura grande demais.
+  link = link.replace(/=s\d+$/, '=s' + String(tamanho));
 
   var res = UrlFetchApp.fetch(link, { muteHttpExceptions: true });
   if (res.getResponseCode() !== 200) {
@@ -642,16 +690,27 @@ function normalizarTexto_(v) {
 // ---------------------------------------------------------------------------
 
 /**
- * Monta e lança o erro de uma resposta HTTP do Gemini. HTTP 429 (ou corpo com
- * RESOURCE_EXHAUSTED) marca o erro com cotaEsgotada=true, para o chamador
- * distinguir "cota estourou, tente mais tarde" de falha real do arquivo.
+ * Monta e lança o erro de uma resposta HTTP do Gemini, marcando com
+ * erroTransitorio=true os erros que se resolvem sozinhos com o tempo — para o
+ * chamador distinguir "tente mais tarde" de falha real do arquivo:
+ *   - cota esgotada: HTTP 429 ou corpo com RESOURCE_EXHAUSTED;
+ *   - instabilidade do serviço: HTTP 500/502/503/504 ou corpo com status
+ *     UNAVAILABLE/INTERNAL (ex.: 503 "This model is currently experiencing
+ *     high demand").
+ * Todo o resto (400 inválido, 404 de modelo etc.) é permanente: sobe sem a
+ * marca e o arquivo vai a Falhas pelos caminhos normais.
  */
 function lancarErroGemini_(etapa, res) {
   var code = res.getResponseCode();
   var body = res.getContentText() || '';
   var err = new Error(etapa + ' falhou (' + code + '): ' + body.slice(0, 500));
-  if (code === 429 || body.indexOf('RESOURCE_EXHAUSTED') !== -1) {
-    err.cotaEsgotada = true;
+  var transitorio =
+    code === 429 || code === 500 || code === 502 || code === 503 || code === 504 ||
+    body.indexOf('RESOURCE_EXHAUSTED') !== -1 ||
+    body.indexOf('UNAVAILABLE') !== -1 ||
+    body.indexOf('"INTERNAL"') !== -1;
+  if (transitorio) {
+    err.erroTransitorio = true;
   }
   throw err;
 }
@@ -718,7 +777,15 @@ function uploadParaGemini_(cfg, file, mime) {
     info = JSON.parse(res.getContentText());
   }
   if (info.state !== 'ACTIVE') {
-    throw new Error('Arquivo no Gemini não ficou ACTIVE (estado: ' + info.state + ').');
+    var errEstado = new Error('Arquivo no Gemini não ficou ACTIVE (estado: ' + info.state + ').');
+    if (info.state === 'PROCESSING') {
+      // Ainda processando após o timeout do poll: transitório — o arquivo
+      // fica no Inbox e a próxima rodada tenta de novo. Estado FAILED segue
+      // permanente (vai a Falhas): senão um arquivo que o Gemini não consegue
+      // processar reciclaria no Inbox para sempre, travando o pipeline.
+      errEstado.erroTransitorio = true;
+    }
+    throw errEstado;
   }
   return { uri: info.uri, mimeType: info.mimeType || mime };
 }
@@ -727,15 +794,16 @@ function uploadParaGemini_(cfg, file, mime) {
  * Chama o modelo e faz parsing defensivo do JSON. Se a 1ª tentativa falhar
  * (rede, resposta vazia ou JSON inválido), tenta 1 vez de novo.
  * Retorna o objeto classificado, ou null se as duas tentativas falharem.
- * Cota esgotada (429) NÃO consome o retry de parse: o erro sobe direto para
- * quem chamou, que aplica a espera longa própria de cota.
+ * Erro TRANSITÓRIO (cota 429 ou instabilidade 5xx) NÃO consome o retry de
+ * parse: o erro sobe direto para quem chamou, que aplica a espera longa
+ * própria de erros transitórios.
  */
 function classificarComRetry_(cfg, geminiFile) {
   for (var tentativa = 1; tentativa <= 2; tentativa++) {
     try {
       return chamarGemini_(cfg, geminiFile);
     } catch (e) {
-      if (e && e.cotaEsgotada) throw e;
+      if (e && e.erroTransitorio) throw e;
       Logger.log('Tentativa %s de classificação falhou: %s', String(tentativa), e.message);
       if (tentativa === 1) Utilities.sleep(3000);
     }
@@ -995,10 +1063,11 @@ function backfillEstruturas() {
  *
  * Diferente do processInbox, NÃO faz upload de arquivo nenhum: usa a
  * transcrição já gravada no Supabase e faz uma chamada SÓ DE TEXTO ao Gemini
- * pedindo apenas o template do roteiro. Cota esgotada (429): espera 20 s e
- * tenta 1 vez de novo; se continuar esgotada, encerra graciosamente — os
- * registros restantes entram na próxima rodada. Para também quando o relógio
- * passa de `prazo`.
+ * pedindo apenas o template do roteiro. Erro TRANSITÓRIO do Gemini (cota 429
+ * ou instabilidade 5xx/UNAVAILABLE): espera 20 s (se couber no prazo) e tenta
+ * 1 vez de novo; se continuar transitório, encerra graciosamente SEM marcar
+ * nada como falha — os registros restantes entram na próxima rodada. Para
+ * também quando o relógio passa de `prazo`.
  */
 function executarBackfillEstruturas_(cfg, prazo, limite) {
   var res = UrlFetchApp.fetch(
@@ -1030,15 +1099,19 @@ function executarBackfillEstruturas_(cfg, prazo, limite) {
     try {
       estrutura = gerarEstruturaRoteiro_(cfg, linha);
     } catch (e) {
-      if (e && e.cotaEsgotada) {
-        Logger.log('Cota do Gemini atingida (429); aguardando %s s para uma única retentativa.',
-          String(ESPERA_COTA_MS / 1000));
-        Utilities.sleep(ESPERA_COTA_MS);
+      if (e && e.erroTransitorio) {
+        if (Date.now() + ESPERA_TRANSITORIA_MS > prazo) {
+          Logger.log('Erro transitório do Gemini e sem tempo para retentativa — encerrando o backfill de estruturas; o restante fica para a próxima rodada.');
+          break;
+        }
+        Logger.log('Erro transitório do Gemini (cota ou instabilidade); aguardando %s s para uma única retentativa.',
+          String(ESPERA_TRANSITORIA_MS / 1000));
+        Utilities.sleep(ESPERA_TRANSITORIA_MS);
         try {
           estrutura = gerarEstruturaRoteiro_(cfg, linha);
         } catch (e2) {
-          if (e2 && e2.cotaEsgotada) {
-            Logger.log('Cota do Gemini continua esgotada — encerrando o backfill de estruturas; o restante fica para a próxima rodada.');
+          if (e2 && e2.erroTransitorio) {
+            Logger.log('Gemini continua indisponível (cota ou instabilidade) — encerrando o backfill de estruturas SEM marcar falhas; o restante fica para a próxima rodada.');
             break;
           }
           Logger.log('Backfill: Gemini falhou para "%s": %s', String(linha.file_name), e2.message);
@@ -1064,7 +1137,8 @@ function executarBackfillEstruturas_(cfg, prazo, limite) {
  * Chamada SÓ DE TEXTO ao Gemini (sem upload de arquivo): recebe a transcrição
  * e a classificação já gravadas e devolve apenas a string da arquitetura
  * "coringa" do roteiro, ou null se a resposta vier vazia. Erros HTTP sobem como exceção
- * (com cotaEsgotada=true no caso de 429), para o chamador decidir.
+ * (com erroTransitorio=true no caso de cota 429 ou instabilidade 5xx), para o
+ * chamador decidir.
  */
 function gerarEstruturaRoteiro_(cfg, linha) {
   var contexto = [
@@ -1184,8 +1258,9 @@ function montarTextoEmbedding_(linha) {
  * o vetor de 768 floats já serializado como string JSON ("[0.1,...]") —
  * o formato que o PostgREST aceita para colunas vector —, ou null se a
  * resposta vier sem valores. Erros HTTP
- * sobem como exceção (com cotaEsgotada=true no caso de 429), para o chamador
- * decidir — mesmo contrato de gerarEstruturaRoteiro_.
+ * sobem como exceção (com erroTransitorio=true no caso de cota 429 ou
+ * instabilidade 5xx), para o chamador decidir — mesmo contrato de
+ * gerarEstruturaRoteiro_.
  */
 function gerarEmbedding_(cfg, texto) {
   var res = UrlFetchApp.fetch(
@@ -1235,10 +1310,11 @@ function normalizarL2_(valores) {
 
 /**
  * Versão TOLERANTE para a ingestão: falha de embedding NUNCA derruba o
- * arquivo. Num 429 (raro: a cota de embedContent é separada da de
- * generateContent e bem mais generosa), espera 20 s e tenta 1 vez de novo —
- * o mesmo padrão do resto do script; persistindo o erro, retorna null e o
- * backfill oportunista completa nas próximas rodadas.
+ * arquivo. Num erro TRANSITÓRIO (429 de cota — raro: a cota de embedContent é
+ * separada da de generateContent e bem mais generosa — ou instabilidade
+ * 5xx/UNAVAILABLE), espera 20 s e tenta 1 vez de novo — o mesmo padrão do
+ * resto do script; persistindo o erro, retorna null e o backfill oportunista
+ * completa nas próximas rodadas.
  */
 function gerarEmbeddingSeguro_(cfg, linha) {
   var texto = montarTextoEmbedding_(linha);
@@ -1246,10 +1322,10 @@ function gerarEmbeddingSeguro_(cfg, linha) {
   try {
     return gerarEmbedding_(cfg, texto);
   } catch (e) {
-    if (e && e.cotaEsgotada) {
-      Logger.log('Cota de embeddings atingida (429); aguardando %s s para uma única retentativa.',
-        String(ESPERA_COTA_MS / 1000));
-      Utilities.sleep(ESPERA_COTA_MS);
+    if (e && e.erroTransitorio) {
+      Logger.log('Erro transitório na API de embeddings (cota ou instabilidade); aguardando %s s para uma única retentativa.',
+        String(ESPERA_TRANSITORIA_MS / 1000));
+      Utilities.sleep(ESPERA_TRANSITORIA_MS);
       try {
         return gerarEmbedding_(cfg, texto);
       } catch (e2) {
@@ -1279,10 +1355,11 @@ function backfillEmbeddings() {
  * (backfillEmbeddings) e a fase oportunista do trigger (processInbox).
  *
  * Usa os textos já gravados no Supabase (sem upload de arquivo): uma chamada
- * embedContent por registro. Cota esgotada (429): espera 20 s e tenta 1 vez
- * de novo; se continuar esgotada, encerra graciosamente — os registros
- * restantes entram na próxima rodada. Para também quando o relógio passa de
- * `prazo`.
+ * embedContent por registro. Erro TRANSITÓRIO (cota 429 ou instabilidade
+ * 5xx/UNAVAILABLE): espera 20 s (se couber no prazo) e tenta 1 vez de novo;
+ * se continuar transitório, encerra graciosamente SEM marcar nada como falha
+ * — os registros restantes entram na próxima rodada. Para também quando o
+ * relógio passa de `prazo`.
  */
 function executarBackfillEmbeddings_(cfg, prazo, limite) {
   var res = UrlFetchApp.fetch(
@@ -1319,15 +1396,19 @@ function executarBackfillEmbeddings_(cfg, prazo, limite) {
     try {
       embedding = gerarEmbedding_(cfg, texto);
     } catch (e) {
-      if (e && e.cotaEsgotada) {
-        Logger.log('Cota de embeddings atingida (429); aguardando %s s para uma única retentativa.',
-          String(ESPERA_COTA_MS / 1000));
-        Utilities.sleep(ESPERA_COTA_MS);
+      if (e && e.erroTransitorio) {
+        if (Date.now() + ESPERA_TRANSITORIA_MS > prazo) {
+          Logger.log('Erro transitório na API de embeddings e sem tempo para retentativa — encerrando o backfill; o restante fica para a próxima rodada.');
+          break;
+        }
+        Logger.log('Erro transitório na API de embeddings (cota ou instabilidade); aguardando %s s para uma única retentativa.',
+          String(ESPERA_TRANSITORIA_MS / 1000));
+        Utilities.sleep(ESPERA_TRANSITORIA_MS);
         try {
           embedding = gerarEmbedding_(cfg, texto);
         } catch (e2) {
-          if (e2 && e2.cotaEsgotada) {
-            Logger.log('Cota de embeddings continua esgotada — encerrando o backfill; o restante fica para a próxima rodada.');
+          if (e2 && e2.erroTransitorio) {
+            Logger.log('API de embeddings continua indisponível (cota ou instabilidade) — encerrando o backfill SEM marcar falhas; o restante fica para a próxima rodada.');
             break;
           }
           Logger.log('Backfill: embedding falhou para "%s": %s', String(linha.file_name), e2.message);
