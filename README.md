@@ -145,6 +145,51 @@ converge sozinho. As funções manuais (`backfillThumbnails()` /
 acelerar acervos grandes — detalhes em
 [`docs/OPERACAO.md`](docs/OPERACAO.md).
 
+## Nuvem de Palavras — Fase 1 (ingestão YouTube)
+
+Primeira fase de um recurso novo, independente do swipe file de anúncios
+(`ads`): ingestão e transcrição em massa dos vídeos do canal do YouTube da
+MEV (tabelas `videos` e `video_trechos`, migration
+[`009_youtube_videos.sql`](supabase/migrations/009_youtube_videos.sql)), para
+alimentar uma futura nuvem de palavras. Ainda não tem front-end — esta fase
+só deixa o acervo transcrito no banco.
+
+Passo a passo:
+
+1. **Migration**: cole
+   [`supabase/migrations/009_youtube_videos.sql`](supabase/migrations/009_youtube_videos.sql)
+   no SQL Editor do Supabase e execute (ou deixe o workflow de migrations
+   aplicar, se o secret `SUPABASE_DB_URL` já estiver configurado — veja
+   "Automação" acima). **Troque o e-mail das policies de RLS** pelo mesmo
+   e-mail já usado na migration 001, se ainda não tiver trocado lá.
+2. **Serviço avançado do YouTube**: no editor do Apps Script (o mesmo projeto
+   do `Code.gs`), **Serviços** (ícone "+") → adicione **YouTube Data API
+   v3**.
+3. **Novo arquivo**: crie um arquivo `.gs` novo no mesmo projeto (não mexe no
+   `Code.gs`) e cole o conteúdo de
+   [`apps-script/YouTubeIngest.gs`](apps-script/YouTubeIngest.gs).
+4. **Script Properties**: reaproveita `GEMINI_API_KEY`, `SUPABASE_URL`,
+   `SUPABASE_SERVICE_KEY` e `GEMINI_MODEL` (as mesmas do `Code.gs` — confira
+   se já existem). Duas propriedades novas, ambas opcionais:
+   - `YOUTUBE_CHANNEL_HANDLE` — handle do canal, sem "@" (padrão `mevbrasil`
+     se a propriedade não existir).
+   - `YT_DAILY_BUDGET_MIN` — minutos de vídeo transcritos via Gemini por dia
+     UTC (padrão `460` se a propriedade não existir).
+5. **Instalar os triggers**: selecione `configurarGatilhosYouTube` no menu
+   suspenso do editor e clique em **Executar** (uma única vez). Instala
+   `varrerCanal` a cada 6h e `processarTranscricoes` a cada 30 min — rodar de
+   novo não duplica.
+6. **Popular o acervo**: selecione `varrerCanal` e clique em **Executar** uma
+   vez, para descobrir os ~276 vídeos do canal e gravar os metadados no
+   Supabase (sem isso, `processarTranscricoes` não tem o que processar). Não
+   precisa esperar o trigger de 6h para a primeira varredura.
+
+O backfill das transcrições via Gemini respeita o orçamento diário
+(`YT_DAILY_BUDGET_MIN`, ~460 min de vídeo/dia) e roda sozinho pelo trigger de
+30 min — sem intervenção manual, termina em alguns dias. Vídeo com legenda
+manual em português no YouTube nem consome esse orçamento: a legenda é
+baixada direto, sem chamar o Gemini.
+
 ## Critérios de aceite (checklist de validação)
 
 - [ ] Arquivo de vídeo solto no `Inbox` aparece na galeria em até ~35 min,
@@ -186,10 +231,11 @@ acelerar acervos grandes — detalhes em
 
 ```
 README.md                        ← este arquivo
-supabase/migrations/             ← schema, FTS pt-BR, RLS, pgvector (001..004)
+supabase/migrations/             ← schema, FTS pt-BR, RLS, pgvector (001..009)
 supabase/functions/busca-semantica/ ← Edge Function da busca "Por ideia"
-apps-script/Code.gs              ← ingestão (colar no script.google.com)
-apps-script/README.md            ← instalação passo a passo
+apps-script/Code.gs              ← ingestão de anúncios (colar no script.google.com)
+apps-script/YouTubeIngest.gs     ← ingestão de vídeos do YouTube (Nuvem de Palavras, Fase 1)
+apps-script/README.md            ← instalação passo a passo (anúncios)
 frontend/                        ← app React + Vite (galeria)
 docs/OPERACAO.md                 ← operação do dia a dia
 .github/workflows/migrations.yml ← aplica migrations no Supabase no merge
