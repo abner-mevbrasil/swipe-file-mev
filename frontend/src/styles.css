@@ -573,6 +573,10 @@ main { padding: 14px 20px 40px; max-width: 1600px; margin: 0 auto; }
 
 .nuvem { display: flex; flex-direction: column; }
 
+/* Dois seletores lado a lado: visualização (Grafo/Nuvem) e modo (Palavras/
+   Frases/Grupos) — cada um reaproveita a mesma pílula de botões (.modo-busca). */
+.nuvem-cabecalho { display: flex; flex-wrap: wrap; gap: 10px; align-items: center; }
+
 .barra-filtros-nuvem { margin-top: 10px; }
 
 .filtro-busca input { min-width: 180px; }
@@ -608,6 +612,96 @@ main { padding: 14px 20px 40px; max-width: 1600px; margin: 0 auto; }
    carrega a magnitude; a cor só reforça o topo do ranking pra guiar o olho. */
 .termo-cloud-medio { color: var(--texto); }
 .termo-cloud-alto { color: var(--acento); font-weight: 700; }
+
+/* ---------- Grafo de conexões (visualização padrão da aba) ---------- */
+
+.grafo { display: flex; flex-direction: column; gap: 8px; }
+
+.grafo-controles {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 10px 18px;
+  padding: 4px 0;
+}
+
+.grafo-corte { flex: 1 1 260px; max-width: 360px; }
+.grafo-corte span { font-size: 12px; color: var(--texto-suave); }
+.grafo-corte input[type="range"] {
+  width: 100%;
+  accent-color: var(--acento);
+  background: none;
+  border: none;
+  padding: 0;
+  margin-top: 4px;
+}
+
+.grafo-toggle-videos {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  font-size: 13px;
+  color: var(--texto-suave);
+  cursor: pointer;
+}
+.grafo-toggle-videos.ativo { color: var(--texto); font-weight: 600; }
+.grafo-toggle-videos input[type="checkbox"] {
+  width: 18px;
+  height: 18px;
+  margin: 0;
+  accent-color: var(--acento);
+  cursor: pointer;
+}
+.grafo-toggle-videos:has(input:disabled) { color: var(--texto-suave); opacity: 0.55; cursor: not-allowed; }
+/* Dentro do PainelTermo (aberto a partir do grafo) o toggle fica junto do
+   título, antes da lista de vídeos — precisa de respiro nas duas pontas. */
+.painel-termo .grafo-toggle-videos { display: flex; margin: -2px 0 14px; }
+
+/* Área do canvas: cartão com borda igual ao resto do app; a altura real do
+   <canvas> é fixada em JS (GrafoTermos) pro devicePixelRatio ficar nítido —
+   aqui só a moldura e o corte de overflow durante pan/zoom. */
+.grafo-canvas-area {
+  position: relative;
+  width: 100%;
+  overflow: hidden;
+  background: var(--superficie);
+  border: 1px solid var(--borda);
+  border-radius: var(--raio);
+  box-shadow: var(--sombra);
+}
+.grafo-canvas { display: block; cursor: grab; touch-action: none; }
+
+.grafo-overlay-msg {
+  position: absolute;
+  inset: 0;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  margin: 0;
+  padding: 16px;
+  text-align: center;
+  pointer-events: none;
+}
+
+.grafo-legenda {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px 14px;
+  padding: 4px 2px 0;
+}
+.grafo-legenda-item {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 12px;
+  color: var(--texto-suave);
+}
+.grafo-legenda-cor {
+  width: 10px;
+  height: 10px;
+  border-radius: 50%;
+  flex: none;
+}
 
 /* ---------- Grupos (clusters) ---------- */
 
@@ -812,6 +906,12 @@ main { padding: 14px 20px 40px; max-width: 1600px; margin: 0 auto; }
   .video-do-termo-cabecalho, .grupo-cabecalho { flex-wrap: wrap; }
   .video-do-termo-meta { order: 3; flex: 1 1 100%; }
   .painel-termo { padding: 16px; max-height: calc(100vh - 24px); }
+
+  /* Grafo: os dois seletores (visualização + modo) ocupam a largura toda,
+     um por linha — lado a lado eles ficariam apertados demais em 390px. */
+  .nuvem-cabecalho { flex-direction: column; align-items: stretch; }
+  .nuvem-cabecalho .modo-busca button { flex: 1; }
+  .grafo-corte { flex-basis: 100%; max-width: none; }
 }
 
 /* Telefones (uma mão, dedo — alvos >= 40px e nada estourando a largura). */
