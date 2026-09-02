@@ -17,6 +17,12 @@ const LIMITE_VIDEOS_POR_TERMO = 200;
 const LIMITE_TRECHOS_POR_VIDEO = 300;
 const LIMITE_CLUSTERS_PADRAO = 60;
 const LIMITE_TERMOS_POR_CLUSTER = 80;
+export const LIMITE_TENDENCIAS_TERMOS = 100; // "top ~100 termos" (spec da visão Tendências, Fase 3c)
+const LIMITE_LINHAS_TENDENCIA_POR_LOTE = 12000; // mesmo teto de segurança de LIMITE_LINHAS_COOCORRENCIA_POR_LOTE, por lote de termos
+// Teto de vídeos ao listar o período inteiro (independente de termo) pra normalizar
+// a série por bucket — no volume real do acervo (~276 vídeos, ver comentários acima)
+// isto nunca é tocado; é só uma trava de segurança.
+const LIMITE_VIDEOS_PERIODO = 5000;
 
 // ---- Grafo de conexões (Fase 3b) --------------------------------------
 // Tamanho de lote dos `IN (...)` batelados contra video_termos/cluster_termos
@@ -304,4 +310,54 @@ export async function buscarClustersDosTermos(termos) {
     }
   }
   return mapa;
+}
+
+// ---- Tendências (Fase 3c) ----------------------------------------------
+// Vê termos em alta/queda ao longo do tempo de publicação. A classificação
+// em si (bucket temporal, normalização, comparação de metades) é lógica pura
+// e mora em `lib/tendencias.js` — aqui só a busca dos dados brutos de que ela
+// precisa, no mesmo espírito de `buscarCoOcorrencias`/`buscarTermosPorPeriodo`.
+
+/**
+ * Linhas de `video_termos` para os termos dados, com `publicado_em` do vídeo
+ * embutido (`videos!inner(...)`) — para agregar por bucket temporal do lado
+ * do cliente (não dá pra fazer GROUP BY por mês/trimestre via PostgREST sem
+ * RPC). Mesmo padrão de lote de `buscarCoOcorrencias` (até TAMANHO_LOTE_GRAFO
+ * termos por `IN (...)`, batelado pra manter a URL curta).
+ */
+export async function buscarSerieTemporalTermos({ termos, periodoDe, periodoAte }) {
+  const termosUnicos = [...new Set(termos)];
+  if (termosUnicos.length === 0) return [];
+
+  const lotes = await Promise.all(
+    emLotes(termosUnicos, TAMANHO_LOTE_GRAFO).map(async (lote) => {
+      let q = supabase
+        .from('video_termos')
+        .select('termo,n,ocorrencias,video_id,videos!inner(publicado_em)')
+        .in('termo', lote)
+        .limit(LIMITE_LINHAS_TENDENCIA_POR_LOTE);
+      if (periodoDe) q = q.gte('videos.publicado_em', periodoDe);
+      if (periodoAte) q = q.lte('videos.publicado_em', periodoAte);
+      const { data, error } = await q;
+      if (error) throw new Error(error.message);
+      return data;
+    })
+  );
+  return lotes.flat();
+}
+
+/**
+ * Todos os vídeos publicados no período filtrado (id + data), independente
+ * de citarem algum dos termos do topo — usado só para normalizar a série por
+ * bucket (ocorrências / vídeos publicados naquele bucket, ver
+ * `lib/tendencias.js`): sem isto, "publiquei menos vídeos naquele mês" seria
+ * lido como "falei menos do assunto naquele mês", o que é outra coisa.
+ */
+export async function buscarVideosPublicadosNoPeriodo({ periodoDe, periodoAte, limite = LIMITE_VIDEOS_PERIODO }) {
+  let q = supabase.from('videos').select('id,publicado_em').order('publicado_em', { ascending: true }).limit(limite);
+  if (periodoDe) q = q.gte('publicado_em', periodoDe);
+  if (periodoAte) q = q.lte('publicado_em', periodoAte);
+  const { data, error } = await q;
+  if (error) throw new Error(error.message);
+  return data;
 }

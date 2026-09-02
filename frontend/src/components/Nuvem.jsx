@@ -5,6 +5,7 @@ import {
 } from '../lib/nuvem';
 import PainelTermo from './PainelTermo';
 import GrafoTermos from './GrafoTermos';
+import TendenciasView from './TendenciasView';
 
 const MODOS = [
   { valor: 'palavras', rotulo: 'Palavras' },
@@ -15,6 +16,7 @@ const MODOS = [
 const VISUALIZACOES = [
   { valor: 'grafo', rotulo: 'Grafo' },
   { valor: 'nuvem', rotulo: 'Nuvem' },
+  { valor: 'tendencias', rotulo: 'Tendências' },
 ];
 
 const TAMANHOS_FRASE = [
@@ -141,7 +143,8 @@ function GrupoCard({ cluster, onSelecionarTermo, mobile }) {
 /**
  * Aba "Nuvem": termos extraídos das transcrições dos vídeos do YouTube
  * (Fase 2 — video_termos/termos_globais/clusters), navegáveis por três
- * modos (Palavras / Frases / Grupos), com filtros de período, frequência
+ * modos (Palavras / Frases / Grupos) em três visualizações (Grafo / Nuvem /
+ * Tendências, ver `visualizacao` abaixo), com filtros de período, frequência
  * mínima e busca textual. Clicar num termo abre o painel com os vídeos e
  * trechos onde ele aparece.
  */
@@ -388,6 +391,18 @@ export default function Nuvem() {
           selecionado={selecionado}
           onSelecionar={selecionarTermo}
           mostrarVideos={mostrarVideosGrafo}
+        />
+      ) : visualizacao === 'tendencias' ? (
+        <TendenciasView
+          modo={modo}
+          tamanhoFrase={tamanhoFrase}
+          busca={busca}
+          freqMin={freqMin}
+          periodoDe={periodoDe}
+          periodoAte={periodoAte}
+          mobile={mobile}
+          selecionado={selecionado}
+          onSelecionar={selecionarTermo}
         />
       ) : (
         <>
