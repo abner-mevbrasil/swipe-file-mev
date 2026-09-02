@@ -253,8 +253,25 @@ export async function buscarAdsSimilaresATermo(termo, limite = LIMITE_ADS_SIMILA
     p_termo: termo,
     p_limite: limite,
   });
-  if (error) throw new Error(error.message);
+  if (error) throw new Error(error.message, { cause: error });
   return (data ?? []).map(({ similaridade, ...resto }) => ({ ...resto, similarity: similaridade }));
+}
+
+/**
+ * A RPC (função) `ads_similares_a_termo` não existe no schema cache do
+ * PostgREST — o caso mais comum é este banco ainda não ter rodado a
+ * migration 011 (que cria a função) e/ou a 012. PostgREST devolve isto como
+ * um 404 com `code: 'PGRST202'`; a mensagem já vem descritiva o bastante
+ * ("Could not find the function ...") pra quem lê os logs, mas é jargão de
+ * banco pra quem só está usando o painel — por isso o chamador (PainelTermo)
+ * usa este helper pra trocar por um aviso acionável, preservando a causa
+ * original em `error.cause` para quem for depurar via console.
+ */
+export function ehErroFuncaoAusente(error) {
+  return Boolean(
+    error &&
+      (error.cause?.code === 'PGRST202' || /could not find the function/i.test(error.message || ''))
+  );
 }
 
 /** Link do YouTube pro instante exato do trecho (nova aba). */

@@ -178,6 +178,15 @@ function filtrarArestasPorTopK(arestasBrutas, idsTermo, topK) {
  * e restaura posição/velocidade de quem já existia (continuidade visual
  * entre re-simulações, em vez de todo mundo pular pro centro de novo a cada
  * filtro/corte).
+ *
+ * MODO FOCO (clicar num termo): quando `selecionado` existe e ainda está no
+ * recorte atual, o subgrafo simulado/desenhado se reduz a ELE + seus vizinhos
+ * diretos (dentro do corte top-K já ativo) e só às arestas DELE — os demais
+ * nós/arestas somem de verdade (não é só esmaecer no desenho, ver `desenhar`
+ * em GrafoTermos) — pedido do dono do produto: "fica difícil isolar a
+ * palavra e ver as ligações dela" com o grafo inteiro sempre visível por
+ * trás. Clicar num vizinho troca `selecionado` (mesmo caminho de sempre) e
+ * este mesmo filtro recalcula o foco em cadeia, pro novo termo.
  */
 function construirGrafo({
   termosLista, clusterPorTermo, arestasBrutas, topK, raioMax,
@@ -187,14 +196,23 @@ function construirGrafo({
   const idsTermo = new Set(nosTermo.map((n) => n.id));
 
   const arestasCortadas = filtrarArestasPorTopK(arestasBrutas, idsTermo, topK);
-  const links = arestasCortadas.map(({ origem, destino, peso, jaccard }) => (
+  let links = arestasCortadas.map(({ origem, destino, peso, jaccard }) => (
     { source: origem, target: destino, peso, jaccard, tipo: 'termo' }
   ));
 
   let nos = nosTermo;
+  const emFoco = Boolean(selecionado && idsTermo.has(selecionado.termo));
+  if (emFoco) {
+    const focoId = selecionado.termo;
+    const linksDoFoco = links.filter((l) => l.source === focoId || l.target === focoId);
+    const idsVisiveis = new Set([focoId, ...linksDoFoco.flatMap((l) => [l.source, l.target])]);
+    nos = nosTermo.filter((n) => idsVisiveis.has(n.id));
+    links = linksDoFoco;
+  }
+
   if (mostrarVideos && selecionado && idsTermo.has(selecionado.termo) && videosExpandidos.length > 0) {
     const nosVideo = videosExpandidos.map((v) => ({ id: `video:${v.id}`, tipo: 'video', video: v, raio: RAIO_VIDEO }));
-    nos = [...nosTermo, ...nosVideo];
+    nos = [...nos, ...nosVideo];
     for (const v of videosExpandidos) {
       links.push({ source: selecionado.termo, target: `video:${v.id}`, tipo: 'video' });
     }
@@ -205,7 +223,8 @@ function construirGrafo({
     if (prev) { no.x = prev.x; no.y = prev.y; no.vx = prev.vx || 0; no.vy = prev.vy || 0; }
   }
 
-  return { nos, links, ordemClusters };
+  const qtdVizinhosFoco = emFoco ? nos.filter((n) => n.tipo === 'termo').length - 1 : 0;
+  return { nos, links, ordemClusters, emFoco, qtdVizinhosFoco };
 }
 
 export default function GrafoTermos({
@@ -223,6 +242,9 @@ export default function GrafoTermos({
   const [topK, setTopK] = useState(TOP_K_PADRAO);
   const [videosExpandidos, setVideosExpandidos] = useState([]);
   const [legenda, setLegenda] = useState([]);
+  // Quantos vizinhos diretos o nó focado tem neste corte — só pra mostrar na
+  // barra de foco acima do canvas (ver JSX no fim do componente).
+  const [qtdVizinhosFoco, setQtdVizinhosFoco] = useState(0);
 
   const wrapRef = useRef(null);
   const canvasRef = useRef(null);
@@ -231,6 +253,7 @@ export default function GrafoTermos({
   const linksAtuaisRef = useRef([]);
   const posicoesRef = useRef(new Map()); // continuidade de layout entre re-simulações
   const termosFitadosRef = useRef(null); // qual termosLista já ganhou fit-to-view (evita refazer à toa)
+  const focoFitadoRef = useRef(undefined); // qual termo (ou null) já ganhou fit-to-view do modo foco
   const transformRef = useRef({ x: 0, y: 0, k: 1 });
   const tamanhoRef = useRef({ w: 0, h: 0 });
   const dprRef = useRef(1);
@@ -241,6 +264,13 @@ export default function GrafoTermos({
   const pinchRef = useRef(null);
   const ponteirosRef = useRef(new Map());
   const tweenRef = useRef(null);
+  // true durante e logo após um gesto de pinça (2+ dedos) — soltar o
+  // primeiro dedo de uma pinça vira um "pan de 1 dedo" residual (ver
+  // aoPointerUp: `ponteirosRef.current.size === 1` arma um novo `panRef`
+  // pro dedo que sobrou); se esse dedo também soltar sem se mover, sem este
+  // guard o clique-no-fundo-sai-do-foco dispararia por engano ao FIM de um
+  // simples pinch-zoom, não só num clique de verdade no fundo do canvas.
+  const houvePinchRef = useRef(false);
 
   useEffect(() => { selecionadoRef.current = selecionado; }, [selecionado]);
 
@@ -264,31 +294,26 @@ export default function GrafoTermos({
     const links = linksAtuaisRef.current;
     const hoverId = hoverIdRef.current;
     const idsPresentes = new Set(nos.map((n) => n.id));
-    // só destaca/esmaece se o nó selecionado ainda existir neste recorte —
-    // senão (filtro mudou e o termo saiu da lista) o grafo inteiro ficaria
-    // esmaecido sem ninguém em foco.
-    const selId = selecionadoRef.current && idsPresentes.has(selecionadoRef.current.termo)
+    // Só conta como "em foco" se o nó selecionado ainda existir neste
+    // recorte — senão (filtro mudou e o termo saiu da lista) `construirGrafo`
+    // já devolveu o grafo INTEIRO sem filtrar (ver `emFoco` lá), então não há
+    // nada pra destacar aqui também.
+    const focoId = selecionadoRef.current && idsPresentes.has(selecionadoRef.current.termo)
       ? selecionadoRef.current.termo
       : null;
+    // Nada mais é esmaecido: em modo foco, `nos`/`links` já vêm PRÉ-FILTRADOS
+    // por `construirGrafo` a só o nó focado + vizinhos diretos — o que está
+    // em `nos` aqui é sempre "relevante", não precisa de uma segunda camada
+    // de opacidade reduzida por cima (era assim antes, quando o filtro só
+    // existia no desenho — ver histórico do arquivo).
 
-    const vizinhos = new Set();
-    if (selId) {
-      for (const l of links) {
-        const s = typeof l.source === 'object' ? l.source.id : l.source;
-        const t = typeof l.target === 'object' ? l.target.id : l.target;
-        if (s === selId) vizinhos.add(t);
-        if (t === selId) vizinhos.add(s);
-      }
-    }
-    const emFoco = (id) => !selId || id === selId || vizinhos.has(id);
-
-    // arestas
+    // arestas — espessura sempre proporcional à afinidade (jaccard); em foco,
+    // toda aresta desenhada já é uma aresta DO nó focado (é o que sobrou do
+    // filtro), por isso a cor de destaque se aplica a todas elas.
     for (const l of links) {
       const s = typeof l.source === 'object' ? l.source : nos.find((n) => n.id === l.source);
       const t = typeof l.target === 'object' ? l.target : nos.find((n) => n.id === l.target);
       if (!s || !t || s.x == null || t.x == null) continue;
-      const destaque = selId != null && (s.id === selId || t.id === selId);
-      const atenuado = selId != null && !destaque;
       ctx.beginPath();
       ctx.moveTo(s.x, s.y);
       ctx.lineTo(t.x, t.y);
@@ -296,12 +321,13 @@ export default function GrafoTermos({
         ctx.setLineDash([3 / k, 3 / k]);
         ctx.strokeStyle = COR_ARESTA_VIDEO;
         ctx.lineWidth = 1 / k;
-        ctx.globalAlpha = atenuado ? 0.1 : 0.75;
+        ctx.globalAlpha = 0.75;
       } else {
+        const largura = 1 + l.jaccard * 4; // afinidade -> espessura
         ctx.setLineDash([]);
-        ctx.strokeStyle = destaque ? COR_ARESTA_DESTAQUE : COR_ARESTA;
-        ctx.lineWidth = (destaque ? 2 : Math.min(3, 1 + l.jaccard * 4)) / k;
-        ctx.globalAlpha = atenuado ? 0.08 : 0.55;
+        ctx.strokeStyle = focoId != null ? COR_ARESTA_DESTAQUE : COR_ARESTA;
+        ctx.lineWidth = (focoId != null ? Math.min(6, largura + 1.5) : Math.min(3, largura)) / k;
+        ctx.globalAlpha = focoId != null ? 0.85 : 0.55;
       }
       ctx.stroke();
     }
@@ -311,9 +337,20 @@ export default function GrafoTermos({
     // nós
     for (const n of nos) {
       if (n.x == null) continue;
-      const atenuado = selId != null && !emFoco(n.id);
-      const destacado = n.id === selId || n.id === hoverId;
-      ctx.globalAlpha = atenuado ? 0.15 : 1;
+      const éFocal = n.id === focoId;
+      const destacado = éFocal || n.id === hoverId;
+
+      // Halo atrás do nó focal — "estado visual claro de qual nó está
+      // focado" além do anel de destaque (que também marca hover, sozinho
+      // não bastava pra diferenciar os dois casos à primeira vista).
+      if (éFocal) {
+        ctx.beginPath();
+        ctx.arc(n.x, n.y, n.raio + 7 / k, 0, Math.PI * 2);
+        ctx.fillStyle = COR_ANEL_DESTAQUE;
+        ctx.globalAlpha = 0.16;
+        ctx.fill();
+        ctx.globalAlpha = 1;
+      }
 
       ctx.beginPath();
       ctx.arc(n.x, n.y, n.raio, 0, Math.PI * 2);
@@ -323,7 +360,10 @@ export default function GrafoTermos({
       ctx.strokeStyle = destacado ? COR_ANEL_DESTAQUE : COR_ANEL;
       ctx.stroke();
 
-      const mostrarRotulo = !atenuado && (n.tipo === 'video' || n.rotuloSempre || destacado || k > 1.6);
+      // Em foco, todo mundo em cena é relevante (nó focal + vizinhos diretos)
+      // — "rótulos de todos os vizinhos visíveis" (pedido do dono do
+      // produto), não só do topo do ranking ou de quem está sob o mouse.
+      const mostrarRotulo = n.tipo === 'video' || n.rotuloSempre || destacado || k > 1.6 || focoId != null;
       if (mostrarRotulo) {
         const texto = n.tipo === 'video' ? truncar(n.video.titulo || n.video.youtube_id, 24) : n.termo;
         const tamanhoFonte = (n.tipo === 'video' ? 10 : 11) / k;
@@ -456,10 +496,16 @@ export default function GrafoTermos({
   // ---- (Re)monta a simulação física quando dados/corte/tela mudam -----
   useEffect(() => {
     const raioMax = mobile ? RAIO_MAX_MOBILE : RAIO_MAX_DESKTOP;
-    const { nos, links, ordemClusters } = construirGrafo({
+    const { nos, links, ordemClusters, emFoco, qtdVizinhosFoco } = construirGrafo({
       termosLista, clusterPorTermo, arestasBrutas, topK, raioMax,
       mostrarVideos, selecionado, videosExpandidos, posicoesAnteriores: posicoesRef.current,
     });
+    setQtdVizinhosFoco(qtdVizinhosFoco);
+    // Chave do foco atual (o termo focado, ou null fora do modo foco) — usada
+    // pra saber quando precisa refazer o fit-to-view (entrar em foco, trocar
+    // de foco em cadeia pro vizinho clicado, ou sair do foco de volta pro
+    // grafo inteiro), sem refazer à toa a cada corte/toggle de vídeos.
+    const focoChave = emFoco ? selecionado.termo : null;
 
     const nomePorCluster = new Map();
     for (const info of clusterPorTermo.values()) {
@@ -498,13 +544,13 @@ export default function GrafoTermos({
         // Enquadra a vista assim que a física esfriar o bastante (não num
         // timer fixo — um timer cedo demais captura um layout que ainda vai
         // se espalhar bastante depois, e o resultado fica pequeno/desalinhado
-        // no meio de um canvas grande). Só refaz o fit quando a LISTA de
-        // termos mudou de fato (busca/filtro), não a cada corte/toggle de
-        // vídeos — esses só reaquecem a física, sem mexer na câmera do
-        // usuário. "busca centraliza/zooma no nó": ao estreitar pra poucos
-        // termos, o fit já limita o zoom a eles.
-        if (termosFitadosRef.current !== termosLista && sim.alpha() < 0.06) {
+        // no meio de um canvas grande). Refaz o fit quando a LISTA de termos
+        // mudou de fato (busca/filtro) OU quando o FOCO mudou (entrou, saiu,
+        // ou trocou de nó em cadeia) — não a cada corte/toggle de vídeos
+        // sozinho, que só reaquece a física sem mexer na câmera do usuário.
+        if ((termosFitadosRef.current !== termosLista || focoFitadoRef.current !== focoChave) && sim.alpha() < 0.06) {
           termosFitadosRef.current = termosLista;
+          focoFitadoRef.current = focoChave;
           ajustarView(false);
         }
       });
@@ -512,6 +558,16 @@ export default function GrafoTermos({
     simRef.current = sim;
     // simulação esfria e para sozinha (alpha < alphaMin) — d3-force usa um
     // d3-timer interno que se desliga nesse ponto, sem CPU gasta em repouso.
+    //
+    // Sem fit instantâneo aqui: as posições herdadas de `posicoesAnteriores`
+    // (continuidade) são as do layout do GRAFO CHEIO — enquadrar o subgrafo
+    // do foco com elas ainda cruas (antes de a física relaxar pro tamanho
+    // novo) pode cortar nó fora por engano (bounding box calculado num
+    // espaço de coordenadas que não é mais o do subgrafo pequeno). O refit
+    // do tick acima, batendo só quando `sim.alpha()` já esfriou, usa
+    // posições de fato relaxadas pro subgrafo — a transição fica visível
+    // (nós se soltando do resto e a câmera alcançando ~1–2s depois), mas
+    // sempre correta.
 
     return () => { sim.stop(); };
     // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -571,6 +627,7 @@ export default function GrafoTermos({
       if (ponteirosRef.current.size >= 2) {
         arrastoRef.current = null;
         panRef.current = null;
+        houvePinchRef.current = true;
         const pts = [...ponteirosRef.current.values()];
         pinchRef.current = {
           dist0: Math.max(1, distancia(pts[0], pts[1])),
@@ -664,6 +721,19 @@ export default function GrafoTermos({
           }
         }
         arrastoRef.current = null;
+      } else if (panRef.current && selecionadoRef.current && !houvePinchRef.current) {
+        // "Clique no fundo" sai do modo foco — só quando NÃO houve arrasto
+        // (mesmo limiar de 3px do drag de nó acima; um pan de verdade não
+        // deve fechar o foco no meio do gesto) e NÃO veio de uma pinça (ver
+        // `houvePinchRef`: soltar o 1º dedo de um pinch-zoom arma um `panRef`
+        // residual pro dedo que sobrou, e se ele soltar sem se mover — comum
+        // ao terminar um pinch — isto dispararia por engano). `panRef.
+        // current.clientX/Y` é a âncora do gesto (não muda durante o move,
+        // ver aoPointerMove), então dá pra comparar direto com a posição de
+        // soltura.
+        const { clientX, clientY } = panRef.current;
+        const moveu = Math.abs(e.clientX - clientX) > 3 || Math.abs(e.clientY - clientY) > 3;
+        if (!moveu) onSelecionar(null);
       }
       panRef.current = null;
       pinchRef.current = null;
@@ -676,6 +746,8 @@ export default function GrafoTermos({
           clientY: restante.y + rect.top,
           transformInicio: { ...transformRef.current },
         };
+      } else if (ponteirosRef.current.size === 0) {
+        houvePinchRef.current = false; // gesto todo encerrado — próximo clique já vale de novo
       }
     }
 
@@ -740,11 +812,25 @@ export default function GrafoTermos({
             onChange={(e) => setTopK(Number(e.target.value))}
           />
         </label>
-
-        <button type="button" className="btn-mini" disabled={!selecionado} onClick={() => onSelecionar(null)}>
-          Limpar seleção
-        </button>
       </div>
+
+      {/* Modo foco: some por completo fora do foco (sem reservar espaço) —
+          substitui o antigo botão "Limpar seleção" (achado do dono do
+          produto: a saída do foco precisa ser óbvia, não um botão genérico
+          perdido nos controles de filtro). Sair também funciona por Esc
+          (PainelTermo escuta) e por clique no fundo do canvas (ver
+          aoPointerUp acima). */}
+      {selecionado && (
+        <div className="grafo-foco-barra">
+          <span className="grafo-foco-info">
+            Em foco: <strong>“{selecionado.termo}”</strong> · {qtdVizinhosFoco}{' '}
+            {qtdVizinhosFoco !== 1 ? 'conexões diretas' : 'conexão direta'}
+          </span>
+          <button type="button" className="btn-mini" onClick={() => onSelecionar(null)}>
+            ← voltar ao grafo completo
+          </button>
+        </div>
+      )}
 
       <div className="grafo-canvas-area" ref={wrapRef}>
         <canvas ref={canvasRef} className="grafo-canvas" />
@@ -760,7 +846,7 @@ export default function GrafoTermos({
       {!carregando && termosLista.length > 0 && (
         <p className="contagem">
           {termosLista.length} termo{termosLista.length !== 1 ? 's' : ''} · arraste pra reorganizar, role/belisque
-          pra zoom, clique num nó pra ver os vídeos
+          pra zoom, clique num nó pra focar nele e ver os vídeos
         </p>
       )}
 

@@ -1,5 +1,8 @@
 import { useEffect, useState } from 'react';
-import { buscarVideosDoTermo, buscarTrechosComTermo, buscarAdsSimilaresATermo, linkYoutubeComTempo } from '../lib/nuvem';
+import {
+  buscarVideosDoTermo, buscarTrechosComTermo, buscarAdsSimilaresATermo, linkYoutubeComTempo,
+  ehErroFuncaoAusente,
+} from '../lib/nuvem';
 import AdCard from './AdCard';
 import AdModal from './AdModal';
 
@@ -42,20 +45,25 @@ function VideoDoTermo({ video, termo }) {
   const [carregando, setCarregando] = useState(false);
   const [erro, setErro] = useState(null);
 
+  async function carregarTrechos() {
+    setCarregando(true);
+    setErro(null);
+    try {
+      setTrechos(await buscarTrechosComTermo(video.id, termo));
+    } catch (e) {
+      setErro(`Não foi possível carregar os trechos: ${e.message}`);
+    } finally {
+      setCarregando(false);
+    }
+  }
+
   async function alternar() {
     const abrindo = !aberto;
     setAberto(abrindo);
-    if (abrindo && trechos === null) {
-      setCarregando(true);
-      setErro(null);
-      try {
-        setTrechos(await buscarTrechosComTermo(video.id, termo));
-      } catch (e) {
-        setErro(`Não foi possível carregar os trechos: ${e.message}`);
-      } finally {
-        setCarregando(false);
-      }
-    }
+    // (re)tenta tanto na 1ª abertura (trechos === null) quanto depois de um
+    // erro anterior (trechos continua null nesse caso, então a condição já
+    // cobre os dois — só não refaz a busca quando já carregou com sucesso).
+    if (abrindo && trechos === null) await carregarTrechos();
   }
 
   return (
@@ -70,7 +78,14 @@ function VideoDoTermo({ video, termo }) {
 
       {aberto && (
         <div className="video-do-termo-trechos">
-          {erro && <p className="erro">{erro}</p>}
+          {erro && (
+            <p className="erro">
+              {erro}{' '}
+              <button type="button" className="btn-mini" onClick={carregarTrechos}>
+                Tentar de novo
+              </button>
+            </p>
+          )}
           {carregando ? (
             <p className="estado-vazio-mini">Carregando trechos…</p>
           ) : trechos && trechos.length === 0 ? (
@@ -133,7 +148,17 @@ function AdsParecidos({ termo, selecionado, onSelecionar }) {
         const lista = await buscarAdsSimilaresATermo(termo);
         if (!cancelado) setAds(lista);
       } catch (e) {
-        if (!cancelado) setErro(`Não foi possível carregar os anúncios parecidos: ${e.message}`);
+        // "Função não encontrada" (migration 011/012 ainda não aplicada neste
+        // banco) é um caso distinto de qualquer outra falha (rede, RLS, 500
+        // genérico) — merece um aviso que já aponta a causa provável, não o
+        // erro cru do Postgrest ("Could not find the function...").
+        if (!cancelado) {
+          setErro(
+            ehErroFuncaoAusente(e)
+              ? 'Recurso indisponível: a busca de anúncios parecidos depende da migration 011/012 (cruzamento Nuvem × Acervo), que ainda não foi aplicada neste banco.'
+              : `Não foi possível carregar os anúncios parecidos: ${e.message}`
+          );
+        }
       } finally {
         if (!cancelado) setCarregando(false);
       }
@@ -198,10 +223,19 @@ function AdsParecidos({ termo, selecionado, onSelecionar }) {
 export default function PainelTermo({
   termo, n, periodoDe, periodoAte, onFechar,
   mostrarToggleVideos = false, videosNoGrafo = false, onAlternarVideosNoGrafo,
+  // 'overlay' (padrão, usado pela Nuvem de spans e por Tendências): modal
+  // centralizado com fundo escurecido, cobrindo a tela toda. 'dock' (usado
+  // pelo Grafo, ver Nuvem.jsx): sem escurecer nada por trás — o próprio pai
+  // posiciona este componente ao lado do grafo (desktop) ou como bottom-sheet
+  // (mobile, via CSS) — o grafo continua visível e interativo atrás/ao lado
+  // dele (achado do dono do produto: o overlay cheio tornava impossível ver
+  // as ligações do termo enquanto o painel estava aberto).
+  modo = 'overlay',
 }) {
   const [videos, setVideos] = useState([]);
   const [carregando, setCarregando] = useState(true);
   const [erro, setErro] = useState(null);
+  const [tentativaVideos, setTentativaVideos] = useState(0);
   // "ver mais" da lista de vídeos — reseta pra colapsada a cada termo novo
   // (efeito de carregamento abaixo).
   const [mostrarTodosVideos, setMostrarTodosVideos] = useState(false);
@@ -227,7 +261,7 @@ export default function PainelTermo({
     }
     carregar();
     return () => { cancelado = true; };
-  }, [termo, n, periodoDe, periodoAte]);
+  }, [termo, n, periodoDe, periodoAte, tentativaVideos]);
 
   useEffect(() => {
     function aoTeclar(e) {
@@ -243,54 +277,81 @@ export default function PainelTermo({
     return () => window.removeEventListener('keydown', aoTeclar);
   }, [onFechar, adSelecionado]);
 
+  const conteudo = (
+    <div
+      className={modo === 'dock' ? 'painel-termo painel-termo-dock' : 'painel-termo'}
+      onClick={(e) => e.stopPropagation()}
+    >
+      <button className="modal-fechar" onClick={onFechar} aria-label="Fechar">×</button>
+      <h2 className="painel-termo-titulo">“{termo}”</h2>
+
+      {mostrarToggleVideos && (
+        <label className={videosNoGrafo ? 'grafo-toggle-videos ativo' : 'grafo-toggle-videos'}>
+          <input
+            type="checkbox"
+            checked={videosNoGrafo}
+            onChange={(e) => onAlternarVideosNoGrafo(e.target.checked)}
+          />
+          Mostrar estes vídeos como nós no grafo
+        </label>
+      )}
+
+      {/* "Anúncios parecidos" ANTES da lista de vídeos (achado de revisão:
+          com um termo frequente citado em até 200 vídeos, a seção ficava
+          enterrada sob ~9.400px de scroll) — é a seção mais buscada a
+          partir daqui, então fica logo no topo do painel. */}
+      <AdsParecidos termo={termo} selecionado={adSelecionado} onSelecionar={setAdSelecionado} />
+
+      <h3 className="painel-termo-subtitulo">Vídeos com este termo</h3>
+      {erro && (
+        <p className="erro">
+          {erro}{' '}
+          <button type="button" className="btn-mini" onClick={() => setTentativaVideos((t) => t + 1)}>
+            Tentar de novo
+          </button>
+        </p>
+      )}
+      {carregando ? (
+        <p className="estado-vazio">Carregando…</p>
+      ) : erro ? null : videos.length === 0 ? (
+        <p className="estado-vazio">Nenhum vídeo encontrado (talvez o período filtrado exclua todos).</p>
+      ) : (
+        <>
+          <p className="contagem">
+            {videos.length} vídeo{videos.length !== 1 ? 's' : ''}
+          </p>
+          <ul className="lista-videos-termo">
+            {(mostrarTodosVideos ? videos : videos.slice(0, LIMITE_VIDEOS_EXIBIDOS)).map((v) => (
+              <VideoDoTermo key={v.id} video={v} termo={termo} />
+            ))}
+          </ul>
+          {!mostrarTodosVideos && videos.length > LIMITE_VIDEOS_EXIBIDOS && (
+            <button type="button" className="btn-mini btn-ver-mais-videos" onClick={() => setMostrarTodosVideos(true)}>
+              Ver mais {videos.length - LIMITE_VIDEOS_EXIBIDOS} vídeo{videos.length - LIMITE_VIDEOS_EXIBIDOS !== 1 ? 's' : ''}
+            </button>
+          )}
+        </>
+      )}
+    </div>
+  );
+
+  if (modo === 'dock') {
+    // Sem backdrop escuro cobrindo o grafo: no desktop o painel fica ao lado
+    // (CSS, ver .painel-termo-dock em styles.css), interativo junto do grafo;
+    // no mobile vira bottom-sheet com um scrim próprio (só visível abaixo do
+    // breakpoint de 860px) — clicar nele fecha o painel, igual ao "clique no
+    // fundo" do modo overlay.
+    return (
+      <>
+        <div className="painel-termo-scrim" onClick={onFechar} />
+        {conteudo}
+      </>
+    );
+  }
+
   return (
     <div className="modal-backdrop" onClick={onFechar}>
-      <div className="painel-termo" onClick={(e) => e.stopPropagation()}>
-        <button className="modal-fechar" onClick={onFechar} aria-label="Fechar">×</button>
-        <h2 className="painel-termo-titulo">“{termo}”</h2>
-
-        {mostrarToggleVideos && (
-          <label className={videosNoGrafo ? 'grafo-toggle-videos ativo' : 'grafo-toggle-videos'}>
-            <input
-              type="checkbox"
-              checked={videosNoGrafo}
-              onChange={(e) => onAlternarVideosNoGrafo(e.target.checked)}
-            />
-            Mostrar estes vídeos como nós no grafo
-          </label>
-        )}
-
-        {erro && <p className="erro">{erro}</p>}
-
-        {/* "Anúncios parecidos" ANTES da lista de vídeos (achado de revisão:
-            com um termo frequente citado em até 200 vídeos, a seção ficava
-            enterrada sob ~9.400px de scroll) — é a seção mais buscada a
-            partir daqui, então fica logo no topo do painel. */}
-        <AdsParecidos termo={termo} selecionado={adSelecionado} onSelecionar={setAdSelecionado} />
-
-        <h3 className="painel-termo-subtitulo">Vídeos com este termo</h3>
-        {carregando ? (
-          <p className="estado-vazio">Carregando…</p>
-        ) : videos.length === 0 ? (
-          <p className="estado-vazio">Nenhum vídeo encontrado (talvez o período filtrado exclua todos).</p>
-        ) : (
-          <>
-            <p className="contagem">
-              {videos.length} vídeo{videos.length !== 1 ? 's' : ''}
-            </p>
-            <ul className="lista-videos-termo">
-              {(mostrarTodosVideos ? videos : videos.slice(0, LIMITE_VIDEOS_EXIBIDOS)).map((v) => (
-                <VideoDoTermo key={v.id} video={v} termo={termo} />
-              ))}
-            </ul>
-            {!mostrarTodosVideos && videos.length > LIMITE_VIDEOS_EXIBIDOS && (
-              <button type="button" className="btn-mini btn-ver-mais-videos" onClick={() => setMostrarTodosVideos(true)}>
-                Ver mais {videos.length - LIMITE_VIDEOS_EXIBIDOS} vídeo{videos.length - LIMITE_VIDEOS_EXIBIDOS !== 1 ? 's' : ''}
-              </button>
-            )}
-          </>
-        )}
-      </div>
+      {conteudo}
     </div>
   );
 }
