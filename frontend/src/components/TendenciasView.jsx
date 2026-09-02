@@ -88,7 +88,7 @@ function ItemTendencia({ item, split, mobile, selecionado, onSelecionar }) {
  * GrafoTermos.
  */
 export default function TendenciasView({
-  modo, tamanhoFrase, busca, freqMin, periodoDe, periodoAte, mobile, selecionado, onSelecionar,
+  modo, tamanhoFrase, busca, freqMin, periodoDe, periodoAte, ordenarPor, mobile, selecionado, onSelecionar,
 }) {
   const [carregandoTermos, setCarregandoTermos] = useState(true);
   const [carregandoVideos, setCarregandoVideos] = useState(true);
@@ -131,7 +131,7 @@ export default function TendenciasView({
       try {
         const ns = nsParaModo(modo, tamanhoFrase);
         const lista = await buscarTermos({
-          ns, busca, freqMin: freqMin || undefined, periodoDe, periodoAte, limite: LIMITE_TENDENCIAS_TERMOS,
+          ns, busca, freqMin: freqMin || undefined, periodoDe, periodoAte, limite: LIMITE_TENDENCIAS_TERMOS, ordenarPor,
         });
         if (cancelado) return;
         const termosTexto = lista.map((t) => t.termo);
@@ -149,7 +149,7 @@ export default function TendenciasView({
     }
     carregar();
     return () => { cancelado = true; };
-  }, [modo, tamanhoFrase, busca, freqMin, periodoDe, periodoAte]);
+  }, [modo, tamanhoFrase, busca, freqMin, periodoDe, periodoAte, ordenarPor]);
 
   // Granularidade automática: só decide sozinha enquanto o usuário não mexeu
   // no seletor pra este período (ver reset acima).

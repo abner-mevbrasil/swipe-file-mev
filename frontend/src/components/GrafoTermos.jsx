@@ -49,8 +49,22 @@ const RAIO_MAX_DESKTOP = 24;
 const RAIO_MAX_MOBILE = 18;
 const RAIO_VIDEO = 5;
 
-const CORTE_PADRAO = 2; // corte mínimo de conexão (vídeos em comum) — deixa o grafo legível de cara
-const CORTE_MAX = 8;
+// Corte RELATIVO (não um nº fixo de vídeos em comum — ver comentário em
+// `filtrarArestasPorTopK` e `buscarCoOcorrencias`/lib/nuvem.js): cada termo
+// entra no grafo só com as suas TOP_K conexões mais afins (Jaccard). Um corte
+// fixo de contagem bruta densifica demais Palavras (termos comuns aparecem
+// juntos em dezenas de vídeos só por serem comuns) e apaga quase tudo em
+// Frases (n-gramas raros raramente co-ocorrem 2+ vezes) — o top-K por nó
+// resolve os dois: sempre pega as melhores conexões de cada termo, não uma
+// contagem absoluta. TOP_K_PADRAO = 2 foi calibrado contra um acervo
+// sintético em escala realista (276 vídeos, 120 termos em distribuição
+// zipf, ver scratchpad do PR): a UNIÃO de "top-2 de cada nó" já fecha um
+// grau médio de ~2,85 arestas/nó no cenário mais denso (Palavras) — dentro
+// do alvo de ~2–4 pedido na revisão —, porque um nó também herda ser o
+// top-K de vizinhos que o escolheram, então o grau final fica sempre um
+// pouco acima do K nominal.
+const TOP_K_PADRAO = 2;
+const TOP_K_MAX = 6;
 
 const LIMITE_VIDEOS_EXPANDIDOS = 15; // teto de nós de vídeo ao expandir um termo (não vira bola)
 
@@ -120,25 +134,62 @@ function construirNos(termosLista, clusterPorTermo, raioMax) {
 }
 
 /**
- * Monta nós + arestas prontos pra simulação: aplica o corte mínimo de
- * conexão, acrescenta os nós de vídeo (se o toggle estiver ligado e o termo
- * selecionado ainda existir neste recorte) e restaura posição/velocidade de
- * quem já existia (continuidade visual entre re-simulações, em vez de todo
- * mundo pular pro centro de novo a cada filtro/corte).
+ * Corte relativo: mantém, para cada termo, só as suas `topK` conexões de
+ * maior afinidade (Jaccard — ver comentário de `buscarCoOcorrencias` em
+ * lib/nuvem.js), e devolve a UNIÃO dessas escolhas como o conjunto final de
+ * arestas (uma aresta sobrevive se estiver no top-K de QUALQUER um dos dois
+ * termos que ela liga — "OR", não "AND" — senão um termo poderia ficar
+ * totalmente isolado quando ele é a conexão favorita de alguém mas o inverso
+ * não é verdade). Arestas com Jaccard 0 (não deveria ocorrer — a query já só
+ * devolve pares com >= 1 vídeo em comum — mas é defensivo) são descartadas
+ * antes de rankear.
+ */
+function filtrarArestasPorTopK(arestasBrutas, idsTermo, topK) {
+  const validas = arestasBrutas.filter(
+    (e) => e.jaccard > 0 && idsTermo.has(e.origem) && idsTermo.has(e.destino)
+  );
+  const porNo = new Map();
+  for (const e of validas) {
+    if (!porNo.has(e.origem)) porNo.set(e.origem, []);
+    if (!porNo.has(e.destino)) porNo.set(e.destino, []);
+    porNo.get(e.origem).push(e);
+    porNo.get(e.destino).push(e);
+  }
+  // Guarda os próprios objetos de aresta no Set (não uma chave-string tipo
+  // `${origem} ${destino}`) — no modo Frases os termos TÊM espaço ("prova
+  // social"), então uma concatenação por espaço pode colidir entre pares
+  // diferentes (origem="prova social"+destino="hoje" e origem="prova"+
+  // destino="social hoje" gerariam a mesma chave). `e` já é a mesma
+  // referência nas duas listas de `porNo` (empurrada por origem E por
+  // destino acima), então `Set`/`has` por identidade funciona sem esse
+  // risco — mesmo cuidado que o comentário de `buscarCoOcorrencias` em
+  // lib/nuvem.js já registra pro Map de pesos.
+  const selecionadas = new Set();
+  for (const vizinhos of porNo.values()) {
+    for (const e of [...vizinhos].sort((a, b) => b.jaccard - a.jaccard).slice(0, topK)) selecionadas.add(e);
+  }
+  return validas.filter((e) => selecionadas.has(e));
+}
+
+/**
+ * Monta nós + arestas prontos pra simulação: aplica o corte relativo
+ * (top-K por nó, ver `filtrarArestasPorTopK`), acrescenta os nós de vídeo (se
+ * o toggle estiver ligado e o termo selecionado ainda existir neste recorte)
+ * e restaura posição/velocidade de quem já existia (continuidade visual
+ * entre re-simulações, em vez de todo mundo pular pro centro de novo a cada
+ * filtro/corte).
  */
 function construirGrafo({
-  termosLista, clusterPorTermo, arestasBrutas, corte, raioMax,
+  termosLista, clusterPorTermo, arestasBrutas, topK, raioMax,
   mostrarVideos, selecionado, videosExpandidos, posicoesAnteriores,
 }) {
   const { nos: nosTermo, ordemClusters } = construirNos(termosLista, clusterPorTermo, raioMax);
   const idsTermo = new Set(nosTermo.map((n) => n.id));
 
-  const links = [];
-  for (const { origem, destino, peso } of arestasBrutas) {
-    if (peso < corte) continue;
-    if (!idsTermo.has(origem) || !idsTermo.has(destino)) continue;
-    links.push({ source: origem, target: destino, peso, tipo: 'termo' });
-  }
+  const arestasCortadas = filtrarArestasPorTopK(arestasBrutas, idsTermo, topK);
+  const links = arestasCortadas.map(({ origem, destino, peso, jaccard }) => (
+    { source: origem, target: destino, peso, jaccard, tipo: 'termo' }
+  ));
 
   let nos = nosTermo;
   if (mostrarVideos && selecionado && idsTermo.has(selecionado.termo) && videosExpandidos.length > 0) {
@@ -158,7 +209,7 @@ function construirGrafo({
 }
 
 export default function GrafoTermos({
-  modo, tamanhoFrase, busca, freqMin, periodoDe, periodoAte, mobile, selecionado, onSelecionar,
+  modo, tamanhoFrase, busca, freqMin, periodoDe, periodoAte, ordenarPor, mobile, selecionado, onSelecionar,
   // Controlado pelo pai (Nuvem.jsx) — o toggle em si mora dentro do
   // PainelTermo, não aqui (ver comentário em PainelTermo.jsx: o overlay do
   // painel bloqueia clique em qualquer controle atrás dele).
@@ -169,7 +220,7 @@ export default function GrafoTermos({
   const [termosLista, setTermosLista] = useState([]);
   const [clusterPorTermo, setClusterPorTermo] = useState(new Map());
   const [arestasBrutas, setArestasBrutas] = useState([]);
-  const [corte, setCorte] = useState(CORTE_PADRAO);
+  const [topK, setTopK] = useState(TOP_K_PADRAO);
   const [videosExpandidos, setVideosExpandidos] = useState([]);
   const [legenda, setLegenda] = useState([]);
 
@@ -249,7 +300,7 @@ export default function GrafoTermos({
       } else {
         ctx.setLineDash([]);
         ctx.strokeStyle = destaque ? COR_ARESTA_DESTAQUE : COR_ARESTA;
-        ctx.lineWidth = (destaque ? 2 : Math.min(3, 1 + l.peso * 0.25)) / k;
+        ctx.lineWidth = (destaque ? 2 : Math.min(3, 1 + l.jaccard * 4)) / k;
         ctx.globalAlpha = atenuado ? 0.08 : 0.55;
       }
       ctx.stroke();
@@ -361,12 +412,14 @@ export default function GrafoTermos({
       try {
         const ns = nsParaModo(modo, tamanhoFrase);
         const lista = await buscarTermos({
-          ns, busca, freqMin: freqMin || undefined, periodoDe, periodoAte, limite: LIMITE_NUVEM_PADRAO,
+          ns, busca, freqMin: freqMin || undefined, periodoDe, periodoAte, limite: LIMITE_NUVEM_PADRAO, ordenarPor,
         });
         if (cancelado) return;
         const termosTexto = lista.map((t) => t.termo);
+        // periodoDe/periodoAte também nas ARESTAS (não só nos nós) — antes as
+        // conexões do grafo ignoravam o filtro de período (achado de revisão).
         const [pares, clusters] = await Promise.all([
-          buscarCoOcorrencias(termosTexto),
+          buscarCoOcorrencias(termosTexto, { periodoDe, periodoAte }),
           buscarClustersDosTermos(termosTexto),
         ]);
         if (cancelado) return;
@@ -386,7 +439,7 @@ export default function GrafoTermos({
     }
     carregar();
     return () => { cancelado = true; };
-  }, [modo, tamanhoFrase, busca, freqMin, periodoDe, periodoAte]);
+  }, [modo, tamanhoFrase, busca, freqMin, periodoDe, periodoAte, ordenarPor]);
 
   // ---- Vídeos do termo selecionado (toggle "mostrar vídeos") ----------
   useEffect(() => {
@@ -404,7 +457,7 @@ export default function GrafoTermos({
   useEffect(() => {
     const raioMax = mobile ? RAIO_MAX_MOBILE : RAIO_MAX_DESKTOP;
     const { nos, links, ordemClusters } = construirGrafo({
-      termosLista, clusterPorTermo, arestasBrutas, corte, raioMax,
+      termosLista, clusterPorTermo, arestasBrutas, topK, raioMax,
       mostrarVideos, selecionado, videosExpandidos, posicoesAnteriores: posicoesRef.current,
     });
 
@@ -429,8 +482,12 @@ export default function GrafoTermos({
     const sim = forceSimulation(nos)
       .force('charge', forceManyBody().strength((d) => (d.tipo === 'video' ? -60 : -420)))
       .force('link', forceLink(links).id((d) => d.id)
-        .distance((d) => (d.tipo === 'video' ? 70 : Math.max(40, 110 - d.peso * 4)))
-        .strength((d) => (d.tipo === 'video' ? 0.55 : Math.min(0.35, 0.05 + d.peso * 0.02))))
+        // Distância/força agora em função do JACCARD (0–1), não da contagem
+        // bruta de vídeos em comum — o peso normalizado é o que decide quais
+        // arestas sobrevivem ao corte (top-K), então também é ele que deve
+        // reger o quão "apertado" o layout puxa cada par.
+        .distance((d) => (d.tipo === 'video' ? 70 : Math.max(35, 110 - d.jaccard * 75)))
+        .strength((d) => (d.tipo === 'video' ? 0.55 : Math.min(0.4, 0.05 + d.jaccard * 0.35))))
       .force('collide', forceCollide().radius((d) => d.raio + 6).strength(1).iterations(2))
       .force('center', forceCenter(0, 0).strength(0.06))
       .alpha(1)
@@ -458,7 +515,7 @@ export default function GrafoTermos({
 
     return () => { sim.stop(); };
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [termosLista, clusterPorTermo, arestasBrutas, corte, mobile, mostrarVideos, videosExpandidos, selecionado, desenhar, ajustarView]);
+  }, [termosLista, clusterPorTermo, arestasBrutas, topK, mobile, mostrarVideos, videosExpandidos, selecionado, desenhar, ajustarView]);
 
   // ---- Canvas: dimensiona pro container (ResizeObserver) ---------------
   useEffect(() => {
@@ -670,14 +727,17 @@ export default function GrafoTermos({
     <div className="grafo">
       <div className="grafo-controles">
         <label className="filtro grafo-corte">
-          <span>Corte mínimo de conexão ({corte} vídeo{corte !== 1 ? 's' : ''} em comum)</span>
+          <span>
+            Conexões por termo (top {topK} mais afins de cada um — corte relativo,
+            não contagem bruta)
+          </span>
           <input
             type="range"
             min="1"
-            max={CORTE_MAX}
+            max={TOP_K_MAX}
             step="1"
-            value={corte}
-            onChange={(e) => setCorte(Number(e.target.value))}
+            value={topK}
+            onChange={(e) => setTopK(Number(e.target.value))}
           />
         </label>
 

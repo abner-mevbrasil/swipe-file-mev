@@ -77,25 +77,38 @@ export async function existemTermosNoAcervo() {
  * cima de `video_termos` com join em `videos`, limitado a
  * LIMITE_LINHAS_AGREGACAO_PERIODO linhas.
  */
-export async function buscarTermos({ ns, busca, freqMin, periodoDe, periodoAte, limite = LIMITE_NUVEM_PADRAO }) {
+// Critério padrão de ordenação em toda a aba (nuvem, grafo e a seleção dos
+// termos de Tendências): `qtd_videos` (nº de vídeos DISTINTOS onde o termo
+// aparece) em vez de `total_ocorrencias` (soma bruta de menções) — sem isto,
+// um termo repetido dezenas de vezes num único vídeo (ex.: um jargão que o
+// apresentador usa em loop numa aula) sobe ao topo do ranking mesmo
+// aparecendo numa fração ínfima do acervo, o que não é "termo relevante do
+// canal", é só um vídeo específico com um tique de fala. `total_ocorrencias`
+// continua disponível como alternativa (toggle na UI) pra quem quer volume
+// bruto mesmo assim.
+export const ORDENACAO_PADRAO = 'qtd_videos';
+
+export async function buscarTermos({
+  ns, busca, freqMin, periodoDe, periodoAte, limite = LIMITE_NUVEM_PADRAO, ordenarPor = ORDENACAO_PADRAO,
+}) {
   const temPeriodo = Boolean(periodoDe || periodoAte);
   return temPeriodo
-    ? buscarTermosPorPeriodo({ ns, busca, freqMin, periodoDe, periodoAte, limite })
-    : buscarTermosGlobais({ ns, busca, freqMin, limite });
+    ? buscarTermosPorPeriodo({ ns, busca, freqMin, periodoDe, periodoAte, limite, ordenarPor })
+    : buscarTermosGlobais({ ns, busca, freqMin, limite, ordenarPor });
 }
 
-async function buscarTermosGlobais({ ns, busca, freqMin, limite }) {
+async function buscarTermosGlobais({ ns, busca, freqMin, limite, ordenarPor }) {
   let q = supabase.from('termos_globais').select('termo,n,total_ocorrencias,qtd_videos');
   if (ns?.length) q = q.in('n', ns);
   if (busca) q = q.ilike('termo', `%${escaparIlike(busca)}%`);
   if (freqMin) q = q.gte('total_ocorrencias', freqMin);
-  q = q.order('total_ocorrencias', { ascending: false }).limit(limite);
+  q = q.order(ordenarPor, { ascending: false }).limit(limite);
   const { data, error } = await q;
   if (error) throw new Error(error.message);
   return data;
 }
 
-async function buscarTermosPorPeriodo({ ns, busca, freqMin, periodoDe, periodoAte, limite }) {
+async function buscarTermosPorPeriodo({ ns, busca, freqMin, periodoDe, periodoAte, limite, ordenarPor }) {
   // `videos!inner(...)` faz o join valer como filtro (exclui video_termos sem
   // vídeo dentro do período) — os `.gte`/`.lte` em "videos.publicado_em"
   // filtram pela coluna do lado embutido (sintaxe do PostgREST).
@@ -139,7 +152,7 @@ async function buscarTermosPorPeriodo({ ns, busca, freqMin, periodoDe, periodoAt
     qtd_videos: a.videoIds.size,
   }));
   if (freqMin) lista = lista.filter((a) => a.total_ocorrencias >= freqMin);
-  lista.sort((a, b) => b.total_ocorrencias - a.total_ocorrencias);
+  lista.sort((a, b) => b[ordenarPor] - a[ordenarPor]);
   return lista.slice(0, limite);
 }
 
@@ -157,6 +170,12 @@ export async function buscarClusters({ busca, tamanhoMin, limite = LIMITE_CLUSTE
 /**
  * Termos de um cluster, já com `total_ocorrencias`/`qtd_videos` (join manual
  * com `termos_globais`, já que `cluster_termos` só guarda o embedding).
+ * Sempre por `total_ocorrencias` (não segue o toggle "Ordenar por" da Nuvem)
+ * — esse toggle fica ESCONDIDO justamente na visão de Grupos (`modoClusterUI`
+ * em Nuvem.jsx), então não há controle visível pro usuário mudar isto aqui;
+ * ligar os dois faria os termos de um grupo expandido mudarem de ordem por
+ * causa de um toggle ajustado antes, num modo diferente, sem o usuário ver
+ * onde — pior que a ordenação fixa atual.
  */
 export async function buscarTermosDoCluster(clusterId, limite = LIMITE_TERMOS_POR_CLUSTER) {
   const { data: membros, error } = await supabase
@@ -254,36 +273,61 @@ function emLotes(lista, tamanho) {
 
 /**
  * Arestas do grafo: para cada par de termos (dentro de `termos`), quantos
- * vídeos distintos os dois têm em comum. Busca `video_termos` batelado
- * (`termo=in.(...)`) e agrega client-side (não dá para fazer um GROUP BY de
- * "pares de linhas do mesmo grupo" via PostgREST sem RPC) — mesmo padrão de
- * `buscarTermosPorPeriodo` acima. Devolve TODOS os pares com peso >= 1; quem
- * chama decide o corte mínimo de exibição (não refiltra aqui, pois o corte é
- * um slider que muda sem precisar buscar de novo).
+ * vídeos distintos os dois têm em comum, mais um peso NORMALIZADO (`jaccard`)
+ * pra filtrar por afinidade em vez de frequência bruta. Busca `video_termos`
+ * batelado (`termo=in.(...)`), com o mesmo `videos!inner(publicado_em)` das
+ * outras buscas por período (sem isto os NÓS respeitam o filtro de período e
+ * as ARESTAS não — inconsistência que já foi reportada em revisão), e agrega
+ * client-side (não dá para fazer um GROUP BY de "pares de linhas do mesmo
+ * grupo" via PostgREST sem RPC) — mesmo padrão de `buscarTermosPorPeriodo`
+ * acima.
+ *
+ * `peso` (contagem bruta de vídeos em comum) mede FREQUÊNCIA, não afinidade:
+ * dois termos genéricos que aparecem em quase todo vídeo do acervo têm `peso`
+ * alto só por serem comuns, não por andarem juntos mais que o esperado — daí
+ * o `jaccard` (interseção / união dos conjuntos de vídeos de cada termo, 0–1)
+ * como critério de corte: penaliza esse caso (união grande, jaccard baixo) e
+ * favorece pares raros que aparecem quase sempre juntos (união pequena,
+ * jaccard alto) — é a normalização mais simples que resolve o problema sem
+ * exigir um corpus de referência (ao contrário de PMI/NPMI, que pede uma
+ * frequência esperada sob independência: mais correto em tese, mas overkill
+ * pro volume de dados daqui). Devolve TODOS os pares com peso >= 1; quem
+ * chama decide o corte de exibição (top-K por nó, não refiltra aqui — ver
+ * comentário em GrafoTermos.jsx).
  */
-export async function buscarCoOcorrencias(termos) {
+export async function buscarCoOcorrencias(termos, { periodoDe, periodoAte } = {}) {
   const termosUnicos = [...new Set(termos)];
   if (termosUnicos.length < 2) return [];
 
   const linhasPorLote = await Promise.all(
     emLotes(termosUnicos, TAMANHO_LOTE_GRAFO).map(async (lote) => {
-      const { data, error } = await supabase
+      let q = supabase
         .from('video_termos')
-        .select('video_id,termo')
+        .select('video_id,termo,videos!inner(publicado_em)')
         .in('termo', lote)
         .limit(LIMITE_LINHAS_COOCORRENCIA_POR_LOTE);
+      if (periodoDe) q = q.gte('videos.publicado_em', periodoDe);
+      if (periodoAte) q = q.lte('videos.publicado_em', periodoAte);
+      const { data, error } = await q;
       if (error) throw new Error(error.message);
       return data;
     })
   );
 
-  // Agrupa por vídeo: quais termos (do conjunto pedido) aparecem nele.
+  // Agrupa por vídeo (quais termos do conjunto pedido aparecem nele) E por
+  // termo (em quantos vídeos distintos cada um aparece, dentro do período) —
+  // o segundo é o denominador do Jaccard abaixo (|A|, |B|).
   const termosPorVideo = new Map();
+  const videosPorTermo = new Map();
   for (const linhas of linhasPorLote) {
     for (const { video_id, termo } of linhas) {
       let conjunto = termosPorVideo.get(video_id);
       if (!conjunto) { conjunto = new Set(); termosPorVideo.set(video_id, conjunto); }
       conjunto.add(termo);
+
+      let videosDoTermo = videosPorTermo.get(termo);
+      if (!videosDoTermo) { videosDoTermo = new Set(); videosPorTermo.set(termo, videosDoTermo); }
+      videosDoTermo.add(video_id);
     }
   }
 
@@ -308,7 +352,13 @@ export async function buscarCoOcorrencias(termos) {
 
   const arestas = [];
   for (const [origem, porDestino] of pesos) {
-    for (const [destino, peso] of porDestino) arestas.push({ origem, destino, peso });
+    const totalOrigem = videosPorTermo.get(origem)?.size || 0;
+    for (const [destino, peso] of porDestino) {
+      const totalDestino = videosPorTermo.get(destino)?.size || 0;
+      const uniao = totalOrigem + totalDestino - peso;
+      const jaccard = uniao > 0 ? peso / uniao : 0;
+      arestas.push({ origem, destino, peso, jaccard });
+    }
   }
   return arestas;
 }

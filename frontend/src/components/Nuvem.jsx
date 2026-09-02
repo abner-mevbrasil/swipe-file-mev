@@ -1,7 +1,7 @@
 import { useEffect, useState } from 'react';
 import {
   buscarTermos, buscarClusters, buscarTermosDoCluster, existemTermosNoAcervo,
-  nsParaModo, LIMITE_NUVEM_PADRAO,
+  nsParaModo, LIMITE_NUVEM_PADRAO, ORDENACAO_PADRAO,
 } from '../lib/nuvem';
 import PainelTermo from './PainelTermo';
 import GrafoTermos from './GrafoTermos';
@@ -25,6 +25,16 @@ const TAMANHOS_FRASE = [
   { valor: 3, rotulo: '3 palavras' },
   { valor: 4, rotulo: '4 palavras' },
   { valor: 5, rotulo: '5 palavras' },
+];
+
+// Toggle discreto de ordenação — vale para a nuvem, o grafo e a seleção dos
+// termos de Tendências (todos passam por `buscarTermos`, ver lib/nuvem.js).
+// "nº de vídeos" é o padrão (ver ORDENACAO_PADRAO): pesa quantos vídeos
+// DISTINTOS citam o termo, não quantas vezes ele aparece — sem isso um termo
+// repetido dezenas de vezes num vídeo só sobe ao topo do ranking.
+const ORDENACOES = [
+  { valor: 'qtd_videos', rotulo: 'nº de vídeos' },
+  { valor: 'total_ocorrencias', rotulo: 'ocorrências' },
 ];
 
 // Escala tipográfica da nuvem: raiz quadrada da contagem (não linear — sem
@@ -161,6 +171,7 @@ export default function Nuvem() {
   const [freqMin, setFreqMin] = useState('');
   const [periodoDe, setPeriodoDe] = useState('');
   const [periodoAte, setPeriodoAte] = useState('');
+  const [ordenarPor, setOrdenarPor] = useState(ORDENACAO_PADRAO);
 
   const [termos, setTermos] = useState([]);
   const [clusters, setClusters] = useState([]);
@@ -225,7 +236,7 @@ export default function Nuvem() {
         } else {
           const lista = await buscarTermos({
             ns: nsParaModo(modo, tamanhoFrase), busca, freqMin: freqMin || undefined, periodoDe, periodoAte,
-            limite: LIMITE_NUVEM_PADRAO,
+            limite: LIMITE_NUVEM_PADRAO, ordenarPor,
           });
           if (!cancelado) setTermos(lista);
         }
@@ -241,7 +252,7 @@ export default function Nuvem() {
     }
     carregar();
     return () => { cancelado = true; };
-  }, [visualizacao, modo, tamanhoFrase, busca, freqMin, periodoDe, periodoAte, temAlgumTermo]);
+  }, [visualizacao, modo, tamanhoFrase, busca, freqMin, periodoDe, periodoAte, ordenarPor, temAlgumTermo]);
 
   function limparFiltros() {
     setBuscaDigitada('');
@@ -366,6 +377,28 @@ export default function Nuvem() {
           />
         </label>
 
+        {/* Ordena por nº de vídeos (padrão) ou por ocorrências brutas — não
+            se aplica à listagem de GRUPOS (cards de cluster, ordenados por
+            tamanho do grupo), só a termos individuais. */}
+        {!modoClusterUI && (
+          <div className="filtro">
+            <span>Ordenar por</span>
+            <div className="modo-busca" role="group" aria-label="Ordenar termos por">
+              {ORDENACOES.map((o) => (
+                <button
+                  key={o.valor}
+                  type="button"
+                  className={ordenarPor === o.valor ? 'ativo' : ''}
+                  aria-pressed={ordenarPor === o.valor}
+                  onClick={() => setOrdenarPor(o.valor)}
+                >
+                  {o.rotulo}
+                </button>
+              ))}
+            </div>
+          </div>
+        )}
+
         {temFiltroAtivo && (
           <button type="button" className="btn-mini" onClick={limparFiltros}>
             Limpar filtros
@@ -387,6 +420,7 @@ export default function Nuvem() {
           freqMin={freqMin}
           periodoDe={periodoDe}
           periodoAte={periodoAte}
+          ordenarPor={ordenarPor}
           mobile={mobile}
           selecionado={selecionado}
           onSelecionar={selecionarTermo}
@@ -400,6 +434,7 @@ export default function Nuvem() {
           freqMin={freqMin}
           periodoDe={periodoDe}
           periodoAte={periodoAte}
+          ordenarPor={ordenarPor}
           mobile={mobile}
           selecionado={selecionado}
           onSelecionar={selecionarTermo}
