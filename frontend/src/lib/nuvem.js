@@ -23,6 +23,9 @@ const LIMITE_LINHAS_TENDENCIA_POR_LOTE = 12000; // mesmo teto de segurança de L
 // a série por bucket — no volume real do acervo (~276 vídeos, ver comentários acima)
 // isto nunca é tocado; é só uma trava de segurança.
 const LIMITE_VIDEOS_PERIODO = 5000;
+// "6 anúncios parecidos" no painel do termo — cards compactos, cabe bem numa
+// linha ou duas do overlay sem exigir scroll extra.
+export const LIMITE_ADS_SIMILARES_PADRAO = 6;
 
 // ---- Grafo de conexões (Fase 3b) --------------------------------------
 // Tamanho de lote dos `IN (...)` batelados contra video_termos/cluster_termos
@@ -206,6 +209,33 @@ export async function buscarTrechosComTermo(videoId, termo, limite = LIMITE_TREC
     .limit(limite);
   if (error) throw new Error(error.message);
   return data;
+}
+
+// ---- Cruzamento com o acervo de anúncios (migration 011) ---------------
+
+/**
+ * Anúncios do swipe file (tabela `ads`) mais parecidos semanticamente com um
+ * termo da Nuvem — cruza `cluster_termos.embedding` (migration 010, mesmo
+ * modelo/normalização do embedding de `ads`, migration 004) via a RPC
+ * `ads_similares_a_termo` (migration 011). Termo ainda sem cluster semântico
+ * (não passou por `atribuir_termo_cluster`, ou é raro demais) → a RPC devolve
+ * zero linhas, não erro; o chamador usa lista vazia para o estado "termo
+ * ainda sem grupo semântico" (não dá pra distinguir de "tem cluster mas
+ * nenhum anúncio parecido" — na prática ambos viram a mesma mensagem no
+ * painel, ver comentário em PainelTermo.jsx).
+ *
+ * A RPC devolve a coluna `similaridade` (nome em português, só para não
+ * colidir com `similarity` caso o front algum dia misture com resultados de
+ * match_ads) — remapeada aqui para `similarity` para o AdCard (usado também
+ * pela Galeria) funcionar sem precisar saber de onde os dados vieram.
+ */
+export async function buscarAdsSimilaresATermo(termo, limite = LIMITE_ADS_SIMILARES_PADRAO) {
+  const { data, error } = await supabase.rpc('ads_similares_a_termo', {
+    p_termo: termo,
+    p_limite: limite,
+  });
+  if (error) throw new Error(error.message);
+  return (data ?? []).map(({ similaridade, ...resto }) => ({ ...resto, similarity: similaridade }));
 }
 
 /** Link do YouTube pro instante exato do trecho (nova aba). */

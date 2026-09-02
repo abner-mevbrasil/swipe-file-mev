@@ -896,6 +896,16 @@ main { padding: 14px 20px 40px; max-width: 1600px; margin: 0 auto; }
 .trecho-link { font-size: 12px; font-weight: 600; color: var(--acento); text-decoration: none; }
 .trecho-link:hover { text-decoration: underline; }
 
+/* ---------- Anúncios parecidos (cruzamento Nuvem × acervo, painel do termo) ---------- */
+
+.ads-parecidos { margin-top: 18px; padding-top: 14px; border-top: 1px solid var(--borda); }
+
+.ads-parecidos-titulo { margin: 0 0 10px; font-size: 14px; }
+
+/* Cards menores que os da Galeria — o painel-termo é um overlay estreito
+   (até 720px), não a página inteira; mesma lógica de auto-fill do .grid. */
+.grid-compacta { grid-template-columns: repeat(auto-fill, minmax(140px, 1fr)); gap: 8px; }
+
 /* ---------- Fila de pendências ---------- */
 
 .lista-pendencias {
@@ -998,6 +1008,9 @@ main { padding: 14px 20px 40px; max-width: 1600px; margin: 0 auto; }
   .video-do-termo-cabecalho, .grupo-cabecalho { flex-wrap: wrap; }
   .video-do-termo-meta { order: 3; flex: 1 1 100%; }
   .painel-termo { padding: 16px; max-height: calc(100vh - 24px); }
+  /* Depois do `.grid` acima (mesma especificidade, ordem no arquivo decide):
+     reafirma o teto menor dos cards compactos do cruzamento no mobile. */
+  .grid-compacta { grid-template-columns: repeat(auto-fill, minmax(130px, 1fr)); }
 
   /* Grafo: os dois seletores (visualização + modo) ocupam a largura toda,
      um por linha — lado a lado eles ficariam apertados demais em 390px. */
