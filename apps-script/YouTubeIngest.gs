@@ -36,8 +36,15 @@
  *           qualquer etapa → 'erro' + `erro_transcricao`, SEM travar o
  *           restante do lote. Erro TRANSITÓRIO do Gemini (cota 429 ou
  *           instabilidade 5xx/UNAVAILABLE) que persista após a única
- *           retentativa de 20 s → o vídeo volta a 'pendente' e a rodada
- *           encerra graciosamente (mesmo padrão do Code.gs).
+ *           retentativa de 20 s → o vídeo volta a 'pendente' e é PULADO
+ *           (a rodada segue para o próximo — mesmo padrão do Code.gs, para
+ *           um vídeo com erro determinístico não travar a fila); só
+ *           YT_MAX_TRANSITORIOS_CONSECUTIVOS vídeos SEGUIDOS falhando de
+ *           forma transitória encerram a rodada (indisponibilidade geral).
+ *           Cada vídeo carrega um contador persistente de rodadas
+ *           transitórias (Script Property "yt_transient:<id>"): ao atingir
+ *           YT_MAX_RODADAS_TRANSITORIAS, o erro vira permanente e o vídeo
+ *           é marcado com status 'erro' (visível em erro_transcricao).
  *      Usa LockService para não deixar duas execuções do trigger rodarem
  *      juntas. Para quando faltar menos de 60 s para os 5 min de orçamento
  *      de execução — o restante fica para a próxima rodada (30 min depois).
@@ -82,6 +89,21 @@ var GEMINI_BASE_YT = 'https://generativelanguage.googleapis.com';
 var YT_ESPERA_TRANSITORIA_MS = 20 * 1000;     // mesma espera do Code.gs após um erro
                                               // transitório do Gemini (429 de cota ou
                                               // 5xx/UNAVAILABLE de instabilidade)
+var YT_MAX_TRANSITORIOS_CONSECUTIVOS = 2;     // vídeos SEGUIDOS falhando de forma
+                                              // transitória na mesma rodada para
+                                              // concluir indisponibilidade GERAL do
+                                              // Gemini e encerrar a rodada; abaixo
+                                              // disso o vídeo é só pulado
+var YT_MAX_RODADAS_TRANSITORIAS = 4;          // rodadas em que UM MESMO vídeo pode
+                                              // falhar de forma transitória antes de
+                                              // o erro virar permanente (status
+                                              // 'erro') — sem isso, um vídeo com 500
+                                              // determinístico reciclaria em
+                                              // 'pendente' para sempre
+var YT_PROP_TRANSITORIO_PREFIXO = 'yt_transient:'; // prefixo da Script Property que
+                                                   // guarda, por vídeo
+                                                   // ("yt_transient:<id>"), o nº de
+                                                   // rodadas com erro transitório
 var YT_LIMITE_EXECUCAO_MS = 5 * 60 * 1000;    // orçamento de execução da rodada
 var YT_MARGEM_EXECUCAO_MS = 60 * 1000;        // para faltando isso, encerra a rodada
 var YT_LOTE_PENDENTES = 30;                   // vídeos pendentes buscados por rodada
@@ -299,6 +321,7 @@ function processarTranscricoes() {
 
     var prazo = inicio + YT_LIMITE_EXECUCAO_MS - YT_MARGEM_EXECUCAO_MS;
     var contagem = { concluida: 0, sem_transcricao: 0, erro: 0, pulado_orcamento: 0 };
+    var transitoriosConsecutivos = 0;
     for (var i = 0; i < pendentes.length; i++) {
       if (Date.now() > prazo) {
         Logger.log('Perto do limite de execução da rodada; o restante fica para a próxima (30 min).');
@@ -309,12 +332,21 @@ function processarTranscricoes() {
       orcamentoRestanteMin = resultado.orcamentoRestanteMin;
       contagem[resultado.status] = (contagem[resultado.status] || 0) + 1;
       if (resultado.status === 'gemini_indisponivel') {
-        // Erro transitório persistente (cota ou instabilidade tipo 503):
-        // encerra a rodada SEM marcar nada como erro — os vídeos restantes
-        // continuam pendentes e entram na próxima rodada (30 min).
-        Logger.log('Gemini indisponível (cota ou instabilidade) — encerrando a rodada; os vídeos restantes ficam pendentes para a próxima.');
-        break;
+        // Erro transitório NESTE vídeo (cota ou instabilidade tipo 503): ele
+        // já voltou a 'pendente' e é PULADO — a rodada segue para o próximo,
+        // para um vídeo que o Gemini rejeita sempre (ex.: 500 determinístico)
+        // não travar a fila. Só YT_MAX_TRANSITORIOS_CONSECUTIVOS vídeos
+        // SEGUIDOS falhando de forma transitória indicam indisponibilidade
+        // GERAL — aí sim a rodada encerra, sem marcar nada como erro.
+        transitoriosConsecutivos++;
+        if (transitoriosConsecutivos >= YT_MAX_TRANSITORIOS_CONSECUTIVOS) {
+          Logger.log('%s vídeos seguidos com erro transitório — provável indisponibilidade geral do Gemini; encerrando a rodada (os vídeos restantes ficam pendentes para a próxima).',
+            String(transitoriosConsecutivos));
+          break;
+        }
+        continue;
       }
+      transitoriosConsecutivos = 0;
     }
 
     Logger.log('Rodada concluída: %s concluídos, %s sem transcrição, %s com erro, %s pulados por orçamento.',
@@ -347,11 +379,15 @@ function buscarVideosPendentes_(cfg, limite) {
 /**
  * Processa um único vídeo: legenda manual → fallback Gemini → grava
  * resultado. Todo caminho termina em exatamente um status final gravado no
- * Supabase; erro PERMANENTE num vídeo NUNCA para o lote — quem chama segue
- * para o próximo. Exceção: erro TRANSITÓRIO do Gemini (cota ou instabilidade
- * tipo 503) que persista após a retentativa NÃO marca 'erro' — o vídeo volta
- * a 'pendente' e o status 'gemini_indisponivel' avisa o chamador para
- * encerrar a rodada (a próxima tenta de novo).
+ * Supabase ('concluida', 'sem_transcricao', 'erro' ou de volta a 'pendente');
+ * erro PERMANENTE num vídeo NUNCA para o lote — quem chama segue para o
+ * próximo. Exceção: erro TRANSITÓRIO do Gemini (cota ou instabilidade tipo
+ * 503) que persista após a retentativa NÃO marca 'erro' — o vídeo volta a
+ * 'pendente' com o contador de rodadas transitórias incrementado, e o status
+ * 'gemini_indisponivel' avisa o chamador para PULAR o vídeo (a próxima rodada
+ * tenta de novo). Ao atingir YT_MAX_RODADAS_TRANSITORIAS, o erro deixa de ser
+ * tratado como transitório e o vídeo é marcado com 'erro'. Em todo desfecho
+ * terminal (concluida/sem_transcricao/erro) o contador é apagado.
  */
 function processarUmVideo_(cfg, video, orcamentoRestanteMin, prazo) {
   marcarTranscrevendo_(cfg, video.id);
@@ -377,12 +413,33 @@ function processarUmVideo_(cfg, video, orcamentoRestanteMin, prazo) {
     }
 
     gravarTranscricao_(cfg, video, trechos || [], fonte);
+    limparRodadasTransitoriasYT_(video.id);
     var statusFinal = (trechos && trechos.length) ? 'concluida' : 'sem_transcricao';
     return { status: statusFinal, orcamentoRestanteMin: orcamentoRestanteMin };
   } catch (e) {
     if (e && e.erroTransitorio) {
-      Logger.log('Gemini instável — "%s" volta a pendente para a próxima rodada.',
-        video.titulo || video.youtube_id);
+      // Contador persistente de rodadas transitórias deste vídeo (Script
+      // Property "yt_transient:<id>"): não dá para guardar no banco — o
+      // contrato do erro transitório é voltar a 'pendente' sem registrar
+      // falha nenhuma. Ao atingir YT_MAX_RODADAS_TRANSITORIAS, o erro deixa
+      // de ser transitório: na prática é persistente DAQUELE vídeo (ex.: 500
+      // determinístico do Gemini) e ele vai para 'erro', liberando a fila.
+      var rodadas = lerRodadasTransitoriasYT_(video.id) + 1;
+      if (rodadas >= YT_MAX_RODADAS_TRANSITORIAS) {
+        Logger.log('Erro transitório persistente após %s rodadas — marcando "%s" com erro.',
+          String(YT_MAX_RODADAS_TRANSITORIAS), video.titulo || video.youtube_id);
+        atualizarVideo_(cfg, video.id, {
+          status_transcricao: 'erro',
+          erro_transcricao: ('Erro transitório persistente após ' +
+            String(YT_MAX_RODADAS_TRANSITORIAS) + ' rodadas: ' + e.message).slice(0, 2000)
+        });
+        limparRodadasTransitoriasYT_(video.id);
+        return { status: 'erro', orcamentoRestanteMin: orcamentoRestanteMin };
+      }
+      PropertiesService.getScriptProperties()
+        .setProperty(YT_PROP_TRANSITORIO_PREFIXO + video.id, String(rodadas));
+      Logger.log('Gemini instável — "%s" volta a pendente para a próxima rodada (rodada com erro transitório %s/%s).',
+        video.titulo || video.youtube_id, String(rodadas), String(YT_MAX_RODADAS_TRANSITORIAS));
       atualizarVideo_(cfg, video.id, { status_transcricao: 'pendente' });
       return { status: 'gemini_indisponivel', orcamentoRestanteMin: orcamentoRestanteMin };
     }
@@ -391,8 +448,27 @@ function processarUmVideo_(cfg, video, orcamentoRestanteMin, prazo) {
       status_transcricao: 'erro',
       erro_transcricao: String(e.message).slice(0, 2000)
     });
+    limparRodadasTransitoriasYT_(video.id);
     return { status: 'erro', orcamentoRestanteMin: orcamentoRestanteMin };
   }
+}
+
+/** Lê o nº de rodadas em que o vídeo já falhou de forma transitória (0 se nunca). */
+function lerRodadasTransitoriasYT_(videoId) {
+  var v = PropertiesService.getScriptProperties()
+    .getProperty(YT_PROP_TRANSITORIO_PREFIXO + videoId);
+  var n = parseInt(v, 10);
+  return (isNaN(n) || n < 0) ? 0 : n;
+}
+
+/**
+ * Apaga o contador de rodadas transitórias do vídeo — chamado em TODO
+ * desfecho terminal (concluida/sem_transcricao/erro), para o contador não
+ * vazar para um eventual reprocesso futuro do mesmo vídeo.
+ */
+function limparRodadasTransitoriasYT_(videoId) {
+  PropertiesService.getScriptProperties()
+    .deleteProperty(YT_PROP_TRANSITORIO_PREFIXO + videoId);
 }
 
 // ---------------------------------------------------------------------------
