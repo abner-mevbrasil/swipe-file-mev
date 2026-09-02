@@ -617,6 +617,29 @@ main { padding: 14px 20px 40px; max-width: 1600px; margin: 0 auto; }
 
 /* ---------- Grafo de conexões (visualização padrão da aba) ---------- */
 
+/* Grafo + painel do termo lado a lado (dock, não overlay — ver PainelTermo.jsx
+   modo="dock"): o grafo permanece visível e clicável enquanto o painel está
+   aberto, resolvendo o achado de produto "fica difícil isolar a palavra e ver
+   as ligações dela" (o modal cheio de antes cobria o grafo inteiro). No
+   mobile o painel vira bottom-sheet (position: fixed, ver .painel-termo-dock
+   abaixo) e sai do fluxo, então esta grade some sozinha sem precisar de
+   media query aqui. */
+/* min-width:0 nos dois níveis a seguir (não só um) é o que faz esta grade
+   não entrar num loop de crescimento: `.nuvem` é `flex-direction:column`,
+   então `.grafo-com-painel` é item no eixo CRUZADO (largura) — sem
+   min-width:0 nela, o min-content da cadeia inteira (o <canvas> tem largura
+   CSS explícita, ajustada via JS a cada resize — ver `ajustarTamanho` em
+   GrafoTermos.jsx) vence o `align-items:stretch` padrão e força a largura a
+   crescer pro tamanho do conteúdo; essa largura maior é lida de volta pelo
+   ResizeObserver do canvas, que ajusta o canvas pra ela — maior ainda —
+   realimentando um crescimento sem fim (medido na prática: ~36px a mais de
+   largura a cada notificação, sem parar). `.grafo-area-principal` some no
+   eixo PRINCIPAL de `.grafo-com-painel` (flex-basis 0, não "auto" — "auto"
+   teria o mesmo problema de partir do tamanho do conteúdo antes de encolher)
+   pelo mesmo motivo. */
+.grafo-com-painel { display: flex; align-items: flex-start; gap: 16px; min-width: 0; }
+.grafo-area-principal { flex: 1 1 0%; min-width: 0; }
+
 .grafo { display: flex; flex-direction: column; gap: 8px; }
 
 .grafo-controles {
@@ -704,6 +727,24 @@ main { padding: 14px 20px 40px; max-width: 1600px; margin: 0 auto; }
   border-radius: 50%;
   flex: none;
 }
+
+/* Modo foco (clicar num nó): barra acima do canvas com o estado atual
+   ("estado visual claro de qual nó está focado", pedido do dono do produto)
+   e o botão de saída — some por completo quando nada está focado, e não
+   ocupa espaço reservado (evita layout shift ao entrar/sair do foco). */
+.grafo-foco-barra {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px 14px;
+  padding: 8px 12px;
+  background: var(--acento-suave);
+  border: 1px solid var(--borda);
+  border-radius: var(--raio);
+}
+.grafo-foco-info { font-size: 13px; color: var(--texto); }
+.grafo-foco-info strong { color: var(--acento); }
 
 /* ---------- Grupos (clusters) ---------- */
 
@@ -841,6 +882,23 @@ main { padding: 14px 20px 40px; max-width: 1600px; margin: 0 auto; }
 }
 
 .painel-termo-titulo { margin: 0 0 10px; font-size: 18px; padding-right: 30px; }
+
+/* ---- modo="dock" (Grafo): painel ao lado, sem escurecer o grafo ---- */
+
+/* Sem backdrop no desktop — só existe pra virar o scrim do bottom-sheet no
+   mobile (media query lá embaixo). display:none aqui evita capturar cliques
+   por engano numa área que, no desktop, não é visualmente um overlay. */
+.painel-termo-scrim { display: none; }
+
+.painel-termo-dock {
+  flex: none;
+  width: min(380px, 100%);
+  max-height: calc(100vh - 32px);
+  position: sticky;
+  top: 16px;
+  box-shadow: var(--sombra);
+  border: 1px solid var(--borda);
+}
 
 /* "Vídeos com este termo" fica DEPOIS de "Anúncios parecidos" no DOM (ver
    PainelTermo.jsx) — o divisor visual entre as duas seções mora aqui, não
@@ -1023,6 +1081,31 @@ main { padding: 14px 20px 40px; max-width: 1600px; margin: 0 auto; }
   .video-do-termo-cabecalho, .grupo-cabecalho { flex-wrap: wrap; }
   .video-do-termo-meta { order: 3; flex: 1 1 100%; }
   .painel-termo { padding: 16px; max-height: calc(100vh - 24px); }
+
+  /* Painel do grafo (modo="dock") vira bottom-sheet flutuante (position:
+     fixed, ver .painel-termo-dock abaixo) em vez de ficar ao lado — sai do
+     fluxo normal sozinho, então `.grafo-com-painel` nem precisa mudar de
+     direção aqui: sobra só `.grafo-area-principal` no fluxo, que já ocupa a
+     largura toda. Show acompanha um scrim próprio atrás dele (o grafo em si
+     não some, mas fica coberto enquanto o sheet está aberto — mesma noção de
+     "clique no fundo fecha" do modo overlay). */
+  .painel-termo-scrim {
+    display: block;
+    position: fixed;
+    inset: 0;
+    background: rgba(15, 18, 25, 0.5);
+    z-index: 49;
+  }
+  .painel-termo-dock {
+    position: fixed;
+    inset: auto 0 0 0;
+    top: auto;
+    width: auto;
+    max-height: 75vh;
+    border-radius: 16px 16px 0 0;
+    padding: 16px;
+    z-index: 50;
+  }
   /* Depois do `.grid` acima (mesma especificidade, ordem no arquivo decide):
      reafirma o teto menor dos cards compactos do cruzamento no mobile. */
   .grid-compacta { grid-template-columns: repeat(auto-fill, minmax(130px, 1fr)); }

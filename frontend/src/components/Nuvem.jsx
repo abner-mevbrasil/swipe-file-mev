@@ -413,19 +413,41 @@ export default function Nuvem() {
         // por um instante antes da explicação melhor acima assumir.
         <p className="estado-vazio">Carregando…</p>
       ) : visualizacao === 'grafo' ? (
-        <GrafoTermos
-          modo={modo}
-          tamanhoFrase={tamanhoFrase}
-          busca={busca}
-          freqMin={freqMin}
-          periodoDe={periodoDe}
-          periodoAte={periodoAte}
-          ordenarPor={ordenarPor}
-          mobile={mobile}
-          selecionado={selecionado}
-          onSelecionar={selecionarTermo}
-          mostrarVideos={mostrarVideosGrafo}
-        />
+        // Grafo + painel do termo lado a lado (dock), não um modal por cima —
+        // ver comentário de `.grafo-com-painel`/`.painel-termo-dock` em
+        // styles.css e o prop `modo="dock"` em PainelTermo.jsx: o grafo
+        // continua visível e clicável com o painel aberto, pra dar pra
+        // navegar entre termos vizinhos sem fechar nada primeiro.
+        <div className="grafo-com-painel">
+          <div className="grafo-area-principal">
+            <GrafoTermos
+              modo={modo}
+              tamanhoFrase={tamanhoFrase}
+              busca={busca}
+              freqMin={freqMin}
+              periodoDe={periodoDe}
+              periodoAte={periodoAte}
+              ordenarPor={ordenarPor}
+              mobile={mobile}
+              selecionado={selecionado}
+              onSelecionar={selecionarTermo}
+              mostrarVideos={mostrarVideosGrafo}
+            />
+          </div>
+          {selecionado && (
+            <PainelTermo
+              modo="dock"
+              termo={selecionado.termo}
+              n={selecionado.n}
+              periodoDe={periodoDe}
+              periodoAte={periodoAte}
+              onFechar={() => selecionarTermo(null)}
+              mostrarToggleVideos
+              videosNoGrafo={mostrarVideosGrafo}
+              onAlternarVideosNoGrafo={setMostrarVideosGrafo}
+            />
+          )}
+        </div>
       ) : visualizacao === 'tendencias' ? (
         <TendenciasView
           modo={modo}
@@ -470,16 +492,17 @@ export default function Nuvem() {
         </>
       )}
 
-      {selecionado && (
+      {/* Nuvem de spans e Tendências continuam com o painel em modal (overlay
+          padrão): não há um "grafo" ao lado pra preservar visível ali, então
+          o overlay cheio não tem a desvantagem que tinha no Grafo. O caso do
+          Grafo é tratado acima, inline (modo="dock"), não aqui. */}
+      {selecionado && visualizacao !== 'grafo' && (
         <PainelTermo
           termo={selecionado.termo}
           n={selecionado.n}
           periodoDe={periodoDe}
           periodoAte={periodoAte}
           onFechar={() => selecionarTermo(null)}
-          mostrarToggleVideos={visualizacao === 'grafo'}
-          videosNoGrafo={mostrarVideosGrafo}
-          onAlternarVideosNoGrafo={setMostrarVideosGrafo}
         />
       )}
     </div>
