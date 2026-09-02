@@ -23,6 +23,14 @@ function formatarData(iso) {
   return new Date(iso).toLocaleDateString('pt-BR');
 }
 
+// Lista de vídeos colapsada por padrão: um termo frequente pode aparecer em
+// até LIMITE_VIDEOS_POR_TERMO (200, ver lib/nuvem.js) vídeos, e cada um deles
+// é um <li> de ~50–90px de altura — renderizar todos empurra "Anúncios
+// parecidos" (a seção mais nova e, na prática, mais buscada) pra baixo de
+// ~9.400px de scroll (achado de revisão). Mostra só as LIMITE_VIDEOS_EXIBIDOS
+// primeiras (já ordenadas por ocorrências no vídeo) + "ver mais".
+const LIMITE_VIDEOS_EXIBIDOS = 10;
+
 /**
  * Item de vídeo na lista do painel: título, data, contagem de ocorrências e,
  * ao expandir, os trechos da transcrição que contêm o termo — cada um com
@@ -194,6 +202,9 @@ export default function PainelTermo({
   const [videos, setVideos] = useState([]);
   const [carregando, setCarregando] = useState(true);
   const [erro, setErro] = useState(null);
+  // "ver mais" da lista de vídeos — reseta pra colapsada a cada termo novo
+  // (efeito de carregamento abaixo).
+  const [mostrarTodosVideos, setMostrarTodosVideos] = useState(false);
   // Anúncio aberto no AdModal da seção "Anúncios parecidos" — vive aqui (não
   // dentro de AdsParecidos) só para o atalho de Esc abaixo coordenar as duas
   // camadas de overlay.
@@ -204,6 +215,7 @@ export default function PainelTermo({
     async function carregar() {
       setCarregando(true);
       setErro(null);
+      setMostrarTodosVideos(false);
       try {
         const lista = await buscarVideosDoTermo({ termo, n, periodoDe, periodoAte });
         if (!cancelado) setVideos(lista);
@@ -249,6 +261,14 @@ export default function PainelTermo({
         )}
 
         {erro && <p className="erro">{erro}</p>}
+
+        {/* "Anúncios parecidos" ANTES da lista de vídeos (achado de revisão:
+            com um termo frequente citado em até 200 vídeos, a seção ficava
+            enterrada sob ~9.400px de scroll) — é a seção mais buscada a
+            partir daqui, então fica logo no topo do painel. */}
+        <AdsParecidos termo={termo} selecionado={adSelecionado} onSelecionar={setAdSelecionado} />
+
+        <h3 className="painel-termo-subtitulo">Vídeos com este termo</h3>
         {carregando ? (
           <p className="estado-vazio">Carregando…</p>
         ) : videos.length === 0 ? (
@@ -259,14 +279,17 @@ export default function PainelTermo({
               {videos.length} vídeo{videos.length !== 1 ? 's' : ''}
             </p>
             <ul className="lista-videos-termo">
-              {videos.map((v) => (
+              {(mostrarTodosVideos ? videos : videos.slice(0, LIMITE_VIDEOS_EXIBIDOS)).map((v) => (
                 <VideoDoTermo key={v.id} video={v} termo={termo} />
               ))}
             </ul>
+            {!mostrarTodosVideos && videos.length > LIMITE_VIDEOS_EXIBIDOS && (
+              <button type="button" className="btn-mini btn-ver-mais-videos" onClick={() => setMostrarTodosVideos(true)}>
+                Ver mais {videos.length - LIMITE_VIDEOS_EXIBIDOS} vídeo{videos.length - LIMITE_VIDEOS_EXIBIDOS !== 1 ? 's' : ''}
+              </button>
+            )}
           </>
         )}
-
-        <AdsParecidos termo={termo} selecionado={adSelecionado} onSelecionar={setAdSelecionado} />
       </div>
     </div>
   );

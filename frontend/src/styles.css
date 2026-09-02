@@ -842,9 +842,21 @@ main { padding: 14px 20px 40px; max-width: 1600px; margin: 0 auto; }
 
 .painel-termo-titulo { margin: 0 0 10px; font-size: 18px; padding-right: 30px; }
 
+/* "Vídeos com este termo" fica DEPOIS de "Anúncios parecidos" no DOM (ver
+   PainelTermo.jsx) — o divisor visual entre as duas seções mora aqui, não
+   mais em .ads-parecidos (que agora é a primeira seção do painel). */
+.painel-termo-subtitulo {
+  margin: 18px 0 10px;
+  padding-top: 14px;
+  border-top: 1px solid var(--borda);
+  font-size: 14px;
+}
+
 .estado-vazio-mini { color: var(--texto-suave); font-size: 12px; padding: 8px 0; }
 
 .lista-videos-termo { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 6px; }
+
+.btn-ver-mais-videos { margin-top: 8px; width: 100%; text-align: center; }
 
 .video-do-termo {
   border: 1px solid var(--borda);
@@ -896,9 +908,12 @@ main { padding: 14px 20px 40px; max-width: 1600px; margin: 0 auto; }
 .trecho-link { font-size: 12px; font-weight: 600; color: var(--acento); text-decoration: none; }
 .trecho-link:hover { text-decoration: underline; }
 
-/* ---------- Anúncios parecidos (cruzamento Nuvem × acervo, painel do termo) ---------- */
+/* ---------- Anúncios parecidos (cruzamento Nuvem × acervo, painel do termo) ----------
+   Primeira seção do painel (ver PainelTermo.jsx — antes da lista de vídeos,
+   achado de revisão) — sem borda/margem de topo própria; o divisor visual
+   entre esta seção e "Vídeos com este termo" mora em .painel-termo-subtitulo. */
 
-.ads-parecidos { margin-top: 18px; padding-top: 14px; border-top: 1px solid var(--borda); }
+.ads-parecidos { margin-top: 4px; }
 
 .ads-parecidos-titulo { margin: 0 0 10px; font-size: 14px; }
 
