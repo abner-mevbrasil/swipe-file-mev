@@ -18,6 +18,32 @@ const LIMITE_TRECHOS_POR_VIDEO = 300;
 const LIMITE_CLUSTERS_PADRAO = 60;
 const LIMITE_TERMOS_POR_CLUSTER = 80;
 
+// ---- Grafo de conexões (Fase 3b) --------------------------------------
+// Tamanho de lote dos `IN (...)` batelados contra video_termos/cluster_termos
+// — termos vêm da nuvem (até LIMITE_NUVEM_PADRAO), mas uma URL com 120
+// termos de uma vez é arriscada (query string longa, termos com espaço/
+// acento escapados). 30 por lote mantém a URL curta sem multiplicar demais
+// o número de requisições (120 termos ≈ 4 lotes).
+const TAMANHO_LOTE_GRAFO = 30;
+// Teto de linhas de video_termos por lote: um termo muito frequente pode
+// aparecer em quase todo vídeo do acervo (~276 hoje) — 30 termos assim
+// nesse volume ainda fica bem abaixo disto. Serve de trava de segurança,
+// não de expectativa normal.
+const LIMITE_LINHAS_COOCORRENCIA_POR_LOTE = 12000;
+
+/**
+ * Lista de `n`s (tamanho do n-grama) que cada modo da aba busca —
+ * compartilhada entre a nuvem de spans e o grafo para não divergir.
+ */
+export function nsParaModo(modo, tamanhoFrase) {
+  if (modo === 'palavras') return [1];
+  if (modo === 'frases') return tamanhoFrase === 'todas' ? [2, 3, 4, 5] : [tamanhoFrase];
+  // 'grupos': o grafo não lista clusters como cards — ele mostra o universo
+  // completo de termos (palavras + frases) e usa a COR do nó para expressar
+  // o agrupamento semântico, então precisa de todos os tamanhos de n-grama.
+  return [1, 2, 3, 4, 5];
+}
+
 /** Escapa "%" e "_" antes de montar um padrão ilike com texto digitado pelo usuário. */
 function escaparIlike(texto) {
   return texto.replace(/[%_\\]/g, (c) => `\\${c}`);
@@ -181,4 +207,101 @@ export function linkYoutubeComTempo(youtubeId, inicioSegundos) {
   const base = `https://www.youtube.com/watch?v=${youtubeId}`;
   if (inicioSegundos == null) return base;
   return `${base}&t=${Math.max(0, Math.round(inicioSegundos))}s`;
+}
+
+/** Fatia `lista` em pedaços de até `tamanho` itens. */
+function emLotes(lista, tamanho) {
+  const lotes = [];
+  for (let i = 0; i < lista.length; i += tamanho) lotes.push(lista.slice(i, i + tamanho));
+  return lotes;
+}
+
+/**
+ * Arestas do grafo: para cada par de termos (dentro de `termos`), quantos
+ * vídeos distintos os dois têm em comum. Busca `video_termos` batelado
+ * (`termo=in.(...)`) e agrega client-side (não dá para fazer um GROUP BY de
+ * "pares de linhas do mesmo grupo" via PostgREST sem RPC) — mesmo padrão de
+ * `buscarTermosPorPeriodo` acima. Devolve TODOS os pares com peso >= 1; quem
+ * chama decide o corte mínimo de exibição (não refiltra aqui, pois o corte é
+ * um slider que muda sem precisar buscar de novo).
+ */
+export async function buscarCoOcorrencias(termos) {
+  const termosUnicos = [...new Set(termos)];
+  if (termosUnicos.length < 2) return [];
+
+  const linhasPorLote = await Promise.all(
+    emLotes(termosUnicos, TAMANHO_LOTE_GRAFO).map(async (lote) => {
+      const { data, error } = await supabase
+        .from('video_termos')
+        .select('video_id,termo')
+        .in('termo', lote)
+        .limit(LIMITE_LINHAS_COOCORRENCIA_POR_LOTE);
+      if (error) throw new Error(error.message);
+      return data;
+    })
+  );
+
+  // Agrupa por vídeo: quais termos (do conjunto pedido) aparecem nele.
+  const termosPorVideo = new Map();
+  for (const linhas of linhasPorLote) {
+    for (const { video_id, termo } of linhas) {
+      let conjunto = termosPorVideo.get(video_id);
+      if (!conjunto) { conjunto = new Set(); termosPorVideo.set(video_id, conjunto); }
+      conjunto.add(termo);
+    }
+  }
+
+  // Para cada vídeo, soma 1 em cada par de termos que aparecem juntos nele.
+  // Map aninhado (origem -> destino -> peso), sem chave-string concatenada
+  // — evita qualquer risco de colisão entre pares diferentes.
+  const pesos = new Map();
+  function somarPar(a, b) {
+    let porDestino = pesos.get(a);
+    if (!porDestino) { porDestino = new Map(); pesos.set(a, porDestino); }
+    porDestino.set(b, (porDestino.get(b) || 0) + 1);
+  }
+  for (const conjunto of termosPorVideo.values()) {
+    const arr = [...conjunto];
+    for (let i = 0; i < arr.length; i++) {
+      for (let j = i + 1; j < arr.length; j++) {
+        const [a, b] = arr[i] < arr[j] ? [arr[i], arr[j]] : [arr[j], arr[i]];
+        somarPar(a, b);
+      }
+    }
+  }
+
+  const arestas = [];
+  for (const [origem, porDestino] of pesos) {
+    for (const [destino, peso] of porDestino) arestas.push({ origem, destino, peso });
+  }
+  return arestas;
+}
+
+/**
+ * Mapa termo -> { clusterId, nome } para os termos dados (quem não estiver
+ * no mapa devolvido não pertence a nenhum cluster ainda). Usado pelo grafo
+ * para colorir os nós por grupo semântico.
+ */
+export async function buscarClustersDosTermos(termos) {
+  const termosUnicos = [...new Set(termos)];
+  if (termosUnicos.length === 0) return new Map();
+
+  const lotes = await Promise.all(
+    emLotes(termosUnicos, TAMANHO_LOTE_GRAFO).map(async (lote) => {
+      const { data, error } = await supabase
+        .from('cluster_termos')
+        .select('termo,cluster_id,clusters(nome)')
+        .in('termo', lote);
+      if (error) throw new Error(error.message);
+      return data;
+    })
+  );
+
+  const mapa = new Map();
+  for (const linhas of lotes) {
+    for (const linha of linhas) {
+      mapa.set(linha.termo, { clusterId: linha.cluster_id, nome: linha.clusters?.nome || null });
+    }
+  }
+  return mapa;
 }

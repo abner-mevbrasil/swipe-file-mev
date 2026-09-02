@@ -1,14 +1,20 @@
 import { useEffect, useState } from 'react';
 import {
   buscarTermos, buscarClusters, buscarTermosDoCluster, existemTermosNoAcervo,
-  LIMITE_NUVEM_PADRAO,
+  nsParaModo, LIMITE_NUVEM_PADRAO,
 } from '../lib/nuvem';
 import PainelTermo from './PainelTermo';
+import GrafoTermos from './GrafoTermos';
 
 const MODOS = [
   { valor: 'palavras', rotulo: 'Palavras' },
   { valor: 'frases', rotulo: 'Frases' },
   { valor: 'grupos', rotulo: 'Grupos' },
+];
+
+const VISUALIZACOES = [
+  { valor: 'grafo', rotulo: 'Grafo' },
+  { valor: 'nuvem', rotulo: 'Nuvem' },
 ];
 
 const TAMANHOS_FRASE = [
@@ -141,6 +147,9 @@ function GrupoCard({ cluster, onSelecionarTermo, mobile }) {
  */
 export default function Nuvem() {
   const mobile = useMobile();
+  // Grafo é o padrão (decisão de produto: navegação por conexões antes da
+  // nuvem de spans) — a nuvem continua disponível como modo alternativo.
+  const [visualizacao, setVisualizacao] = useState('grafo');
   const [modo, setModo] = useState('palavras');
   const [tamanhoFrase, setTamanhoFrase] = useState('todas');
   const [buscaDigitada, setBuscaDigitada] = useState('');
@@ -155,6 +164,16 @@ export default function Nuvem() {
   const [carregando, setCarregando] = useState(true);
   const [erro, setErro] = useState(null);
   const [selecionado, setSelecionado] = useState(null); // { termo, n } | null
+  // Toggle "mostrar vídeos" do Grafo — mora aqui (e não dentro de
+  // GrafoTermos) porque o controle em si é renderizado pelo PainelTermo (ver
+  // comentário em PainelTermo.jsx), que é irmão do grafo, não filho dele.
+  const [mostrarVideosGrafo, setMostrarVideosGrafo] = useState(false);
+
+  /** Troca (ou limpa) o termo selecionado; limpar também desliga o toggle de vídeos. */
+  function selecionarTermo(t) {
+    setSelecionado(t);
+    if (!t) setMostrarVideosGrafo(false);
+  }
   // Mesmo padrão da Galeria: em telas estreitas os filtros ficam atrás de um
   // botão "Filtros" (a barra reaproveita a classe .barra-filtros, que já vem
   // escondida em mobile por padrão — sem este estado ela ficaria inacessível).
@@ -187,7 +206,10 @@ export default function Nuvem() {
   }, [freqMinDigitada]);
 
   useEffect(() => {
-    if (temAlgumTermo !== true) return; // sem dados no acervo, nem tenta filtrar
+    // Preguiçoso: só busca os dados da nuvem de spans quando ela está de
+    // fato em tela — no modo padrão (Grafo), GrafoTermos busca os próprios
+    // dados, e duplicar a consulta aqui seria desperdício.
+    if (visualizacao !== 'nuvem' || temAlgumTermo !== true) return undefined;
     let cancelado = false;
 
     async function carregar() {
@@ -198,9 +220,9 @@ export default function Nuvem() {
           const lista = await buscarClusters({ busca, tamanhoMin: freqMin || undefined });
           if (!cancelado) setClusters(lista);
         } else {
-          const ns = modo === 'palavras' ? [1] : (tamanhoFrase === 'todas' ? [2, 3, 4, 5] : [tamanhoFrase]);
           const lista = await buscarTermos({
-            ns, busca, freqMin: freqMin || undefined, periodoDe, periodoAte, limite: LIMITE_NUVEM_PADRAO,
+            ns: nsParaModo(modo, tamanhoFrase), busca, freqMin: freqMin || undefined, periodoDe, periodoAte,
+            limite: LIMITE_NUVEM_PADRAO,
           });
           if (!cancelado) setTermos(lista);
         }
@@ -216,7 +238,7 @@ export default function Nuvem() {
     }
     carregar();
     return () => { cancelado = true; };
-  }, [modo, tamanhoFrase, busca, freqMin, periodoDe, periodoAte, temAlgumTermo]);
+  }, [visualizacao, modo, tamanhoFrase, busca, freqMin, periodoDe, periodoAte, temAlgumTermo]);
 
   function limparFiltros() {
     setBuscaDigitada('');
@@ -230,6 +252,11 @@ export default function Nuvem() {
   const temFiltroAtivo = Boolean(busca || freqMin || periodoDe || periodoAte);
   const qtdFiltrosAtivos = [busca, freqMin, periodoDe, periodoAte].filter(Boolean).length;
   const listaAtual = modo === 'grupos' ? clusters : termos;
+  // No Grafo, "Grupos" não busca clusters como cards (o grafo sempre lida
+  // com termos, coloridos por cluster) — os rótulos/campos de filtro
+  // "de grupo" só fazem sentido quando a nuvem de spans está de fato
+  // renderizando cards de cluster.
+  const modoClusterUI = modo === 'grupos' && visualizacao === 'nuvem';
 
   if (temAlgumTermo === false) {
     return (
@@ -243,18 +270,34 @@ export default function Nuvem() {
 
   return (
     <div className="nuvem">
-      <div className="modo-busca" role="group" aria-label="Modo de visualização">
-        {MODOS.map((m) => (
-          <button
-            key={m.valor}
-            type="button"
-            className={modo === m.valor ? 'ativo' : ''}
-            aria-pressed={modo === m.valor}
-            onClick={() => setModo(m.valor)}
-          >
-            {m.rotulo}
-          </button>
-        ))}
+      <div className="nuvem-cabecalho">
+        <div className="modo-busca" role="group" aria-label="Visualização">
+          {VISUALIZACOES.map((v) => (
+            <button
+              key={v.valor}
+              type="button"
+              className={visualizacao === v.valor ? 'ativo' : ''}
+              aria-pressed={visualizacao === v.valor}
+              onClick={() => setVisualizacao(v.valor)}
+            >
+              {v.rotulo}
+            </button>
+          ))}
+        </div>
+
+        <div className="modo-busca" role="group" aria-label="Modo de visualização">
+          {MODOS.map((m) => (
+            <button
+              key={m.valor}
+              type="button"
+              className={modo === m.valor ? 'ativo' : ''}
+              aria-pressed={modo === m.valor}
+              onClick={() => setModo(m.valor)}
+            >
+              {m.rotulo}
+            </button>
+          ))}
+        </div>
       </div>
 
       {/* Só aparece em telas estreitas (CSS, mesma regra da Galeria): abre/fecha
@@ -286,7 +329,7 @@ export default function Nuvem() {
           </label>
         )}
 
-        {modo !== 'grupos' && (
+        {!modoClusterUI && (
           <>
             <label className="filtro">
               <span>Publicado de</span>
@@ -300,7 +343,7 @@ export default function Nuvem() {
         )}
 
         <label className="filtro">
-          <span>{modo === 'grupos' ? 'Tamanho mínimo do grupo' : 'Frequência mínima'}</span>
+          <span>{modoClusterUI ? 'Tamanho mínimo do grupo' : 'Frequência mínima'}</span>
           <input
             type="number"
             min="1"
@@ -311,10 +354,10 @@ export default function Nuvem() {
         </label>
 
         <label className="filtro filtro-busca">
-          <span>{modo === 'grupos' ? 'Buscar nome do grupo' : 'Buscar termo'}</span>
+          <span>{modoClusterUI ? 'Buscar nome do grupo' : 'Buscar termo'}</span>
           <input
             type="search"
-            placeholder={modo === 'grupos' ? 'ex.: prova social' : 'ex.: gatilho mental'}
+            placeholder={modoClusterUI ? 'ex.: prova social' : 'ex.: gatilho mental'}
             value={buscaDigitada}
             onChange={(e) => setBuscaDigitada(e.target.value)}
           />
@@ -327,30 +370,53 @@ export default function Nuvem() {
         )}
       </div>
 
-      {erro && <p className="erro">{erro}</p>}
-
-      {carregando || temAlgumTermo === null ? (
+      {temAlgumTermo === null ? (
+        // Ainda checando se há QUALQUER termo no acervo — sem esperar por
+        // isso, o Grafo já dispararia sua própria busca (que devolveria
+        // vazio do mesmo jeito) e piscaria "Nenhum termo nesta visão ainda"
+        // por um instante antes da explicação melhor acima assumir.
         <p className="estado-vazio">Carregando…</p>
-      ) : listaAtual.length === 0 ? (
-        <p className="estado-vazio">
-          {temFiltroAtivo ? 'Nada encontrado com esses filtros.' : 'Nenhum termo nesta visão ainda.'}
-        </p>
-      ) : modo === 'grupos' ? (
-        <>
-          <p className="contagem">{clusters.length} grupo{clusters.length !== 1 ? 's' : ''}</p>
-          <ul className="grupos-lista">
-            {clusters.map((c) => (
-              <GrupoCard key={c.id} cluster={c} onSelecionarTermo={setSelecionado} mobile={mobile} />
-            ))}
-          </ul>
-        </>
+      ) : visualizacao === 'grafo' ? (
+        <GrafoTermos
+          modo={modo}
+          tamanhoFrase={tamanhoFrase}
+          busca={busca}
+          freqMin={freqMin}
+          periodoDe={periodoDe}
+          periodoAte={periodoAte}
+          mobile={mobile}
+          selecionado={selecionado}
+          onSelecionar={selecionarTermo}
+          mostrarVideos={mostrarVideosGrafo}
+        />
       ) : (
         <>
-          <p className="contagem">
-            {termos.length} termo{termos.length !== 1 ? 's' : ''}
-            {termos.length >= LIMITE_NUVEM_PADRAO ? ' (mostrando os mais frequentes)' : ''}
-          </p>
-          <NuvemDeSpans termos={termos} onSelecionar={setSelecionado} mobile={mobile} />
+          {erro && <p className="erro">{erro}</p>}
+
+          {carregando ? (
+            <p className="estado-vazio">Carregando…</p>
+          ) : listaAtual.length === 0 ? (
+            <p className="estado-vazio">
+              {temFiltroAtivo ? 'Nada encontrado com esses filtros.' : 'Nenhum termo nesta visão ainda.'}
+            </p>
+          ) : modo === 'grupos' ? (
+            <>
+              <p className="contagem">{clusters.length} grupo{clusters.length !== 1 ? 's' : ''}</p>
+              <ul className="grupos-lista">
+                {clusters.map((c) => (
+                  <GrupoCard key={c.id} cluster={c} onSelecionarTermo={setSelecionado} mobile={mobile} />
+                ))}
+              </ul>
+            </>
+          ) : (
+            <>
+              <p className="contagem">
+                {termos.length} termo{termos.length !== 1 ? 's' : ''}
+                {termos.length >= LIMITE_NUVEM_PADRAO ? ' (mostrando os mais frequentes)' : ''}
+              </p>
+              <NuvemDeSpans termos={termos} onSelecionar={setSelecionado} mobile={mobile} />
+            </>
+          )}
         </>
       )}
 
@@ -360,7 +426,10 @@ export default function Nuvem() {
           n={selecionado.n}
           periodoDe={periodoDe}
           periodoAte={periodoAte}
-          onFechar={() => setSelecionado(null)}
+          onFechar={() => selecionarTermo(null)}
+          mostrarToggleVideos={visualizacao === 'grafo'}
+          videosNoGrafo={mostrarVideosGrafo}
+          onAlternarVideosNoGrafo={setMostrarVideosGrafo}
         />
       )}
     </div>

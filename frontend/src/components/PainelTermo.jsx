@@ -98,8 +98,17 @@ function VideoDoTermo({ video, termo }) {
  * Painel (overlay) do termo clicado: lista os vídeos onde ele aparece,
  * ordenados pela contagem no vídeo; cada vídeo expande para os trechos com
  * timestamp que contêm o termo.
+ *
+ * `mostrarToggleVideos`/`videosNoGrafo`/`onAlternarVideosNoGrafo` só vêm
+ * preenchidos quando o painel foi aberto a partir do Grafo — o toggle liga
+ * aqui dentro (e não nos controles do grafo, atrás do canvas) porque este
+ * overlay é `position: fixed; inset: 0` e bloqueia clique em qualquer coisa
+ * por trás dele enquanto está aberto.
  */
-export default function PainelTermo({ termo, n, periodoDe, periodoAte, onFechar }) {
+export default function PainelTermo({
+  termo, n, periodoDe, periodoAte, onFechar,
+  mostrarToggleVideos = false, videosNoGrafo = false, onAlternarVideosNoGrafo,
+}) {
   const [videos, setVideos] = useState([]);
   const [carregando, setCarregando] = useState(true);
   const [erro, setErro] = useState(null);
@@ -135,6 +144,17 @@ export default function PainelTermo({ termo, n, periodoDe, periodoAte, onFechar 
       <div className="painel-termo" onClick={(e) => e.stopPropagation()}>
         <button className="modal-fechar" onClick={onFechar} aria-label="Fechar">×</button>
         <h2 className="painel-termo-titulo">“{termo}”</h2>
+
+        {mostrarToggleVideos && (
+          <label className={videosNoGrafo ? 'grafo-toggle-videos ativo' : 'grafo-toggle-videos'}>
+            <input
+              type="checkbox"
+              checked={videosNoGrafo}
+              onChange={(e) => onAlternarVideosNoGrafo(e.target.checked)}
+            />
+            Mostrar estes vídeos como nós no grafo
+          </label>
+        )}
 
         {erro && <p className="erro">{erro}</p>}
         {carregando ? (
