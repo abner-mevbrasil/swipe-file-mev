@@ -15,10 +15,19 @@
  *      INTERNAL, ex.: "model is currently experiencing high demand") — em
  *      QUALQUER chamada (upload start, upload, poll, generateContent,
  *      embeddings): espera 20 s e tenta 1 vez de novo (se couber no orçamento
- *      de tempo). Se continuar falhando de forma transitória, encerra a rodada
- *      SEM registrar nem mover nada — os arquivos ficam no Inbox e entram nas
- *      próximas rodadas do trigger. Só erros PERMANENTES (400 inválido, 404 de
- *      modelo, bloqueio de segurança, JSON inválido após retry) vão a Falhas.
+ *      de tempo). Se continuar falhando de forma transitória, o arquivo é
+ *      PULADO (fica no Inbox, sem registrar nem mover nada) e a rodada segue
+ *      para o PRÓXIMO arquivo — um arquivo que o Gemini rejeita sempre (ex.:
+ *      500 determinístico em certos vídeos) não trava a fila dos demais. Só
+ *      quando MAX_TRANSITORIOS_CONSECUTIVOS arquivos SEGUIDOS falham de forma
+ *      transitória (provável indisponibilidade GERAL: cota do dia esgotada ou
+ *      instabilidade do serviço) a rodada encerra. Cada arquivo carrega um
+ *      contador persistente de rodadas transitórias (Script Property
+ *      "transient:<fileId>"): ao atingir MAX_RODADAS_TRANSITORIAS_POR_ARQUIVO,
+ *      o erro deixa de ser tratado como transitório e o arquivo vai a Falhas
+ *      com processing_status='gemini_error' (visível na fila de pendências).
+ *      Erros PERMANENTES (400 inválido, 404 de modelo, bloqueio de segurança,
+ *      JSON inválido após retry) vão a Falhas direto.
  *   6. Captura a miniatura do Drive como data URI (thumb_base64) — o front
  *      não consegue carregar a URL de thumbnail do Drive como <img> porque o
  *      navegador bloqueia cookies third-party. Tenta getThumbnail() e, se
@@ -88,6 +97,22 @@ var ESPERA_TRANSITORIA_MS = 20 * 1000; // espera após um erro TRANSITÓRIO do G
                                        // (429 de cota ou 5xx/UNAVAILABLE de
                                        // instabilidade) antes da única retentativa
                                        // (a API pede ~15 s no caso de cota)
+var MAX_TRANSITORIOS_CONSECUTIVOS = 2; // arquivos SEGUIDOS falhando de forma
+                                       // transitória na mesma rodada para concluir
+                                       // que a indisponibilidade é GERAL (cota do
+                                       // dia ou instabilidade do serviço) e
+                                       // encerrar a rodada; abaixo disso, o
+                                       // arquivo é só PULADO e a fila segue
+var MAX_RODADAS_TRANSITORIAS_POR_ARQUIVO = 4; // rodadas em que UM MESMO arquivo pode
+                                              // falhar de forma transitória antes de o
+                                              // erro ser promovido a permanente
+                                              // (gemini_error + Falhas) — sem isso, um
+                                              // arquivo que o Gemini rejeita sempre
+                                              // (ex.: 500 determinístico) reciclaria
+                                              // no Inbox para sempre, travando a fila
+var PROP_TRANSITORIO_PREFIXO = 'transient:'; // prefixo da Script Property que guarda,
+                                             // por arquivo ("transient:<fileId>"), o
+                                             // nº de rodadas com erro transitório
 var MAX_THUMB_BASE64_CHARS = 500 * 1000; // miniatura em base64 acima disso → tenta a
                                          // versão menor (=s220) da Drive API; se ela
                                          // também estourar, grava null (evita inflar
@@ -285,6 +310,7 @@ function processInbox() {
   var files = inbox.getFiles();
   var processados = 0;
   var geminiIndisponivel = false;
+  var transitoriosConsecutivos = 0;
 
   while (files.hasNext()) {
     if (Date.now() - inicio > TIME_BUDGET_MS) {
@@ -306,14 +332,25 @@ function processInbox() {
     try {
       var resultado = processarArquivo_(cfg, file, mediaType, mime, prazo);
       if (resultado && resultado.erroTransitorio) {
-        // Erro transitório (cota esgotada ou instabilidade tipo 503): resolve
-        // sozinho com o tempo; o trigger de 30 min retoma de onde parou, sem
-        // registrar falha nem mover nada.
-        Logger.log('Gemini instável — %s fica no Inbox para a próxima rodada.', file.getName());
-        Logger.log('Encerrando a rodada: os arquivos restantes também ficam no Inbox e serão processados nas próximas rodadas.');
-        geminiIndisponivel = true;
-        break;
+        // Erro transitório (cota esgotada ou instabilidade tipo 503) NESTE
+        // arquivo: ele é PULADO — fica no Inbox, sem registrar falha nem
+        // mover nada — e a rodada segue para o próximo, para um arquivo que
+        // o Gemini rejeita sempre (ex.: 500 determinístico) não travar a
+        // fila dos demais. Só MAX_TRANSITORIOS_CONSECUTIVOS arquivos
+        // SEGUIDOS falhando de forma transitória indicam indisponibilidade
+        // GERAL do Gemini (cota do dia ou instabilidade) — aí sim a rodada
+        // encerra, e os arquivos restantes ficam para as próximas.
+        transitoriosConsecutivos++;
+        Logger.log('Gemini instável — %s fica no Inbox para a próxima rodada; pulando para o próximo arquivo.', file.getName());
+        if (transitoriosConsecutivos >= MAX_TRANSITORIOS_CONSECUTIVOS) {
+          Logger.log('%s arquivos seguidos com erro transitório — provável indisponibilidade geral do Gemini; encerrando a rodada (os arquivos restantes ficam no Inbox para as próximas).',
+            String(transitoriosConsecutivos));
+          geminiIndisponivel = true;
+          break;
+        }
+        continue;
       }
+      transitoriosConsecutivos = 0;
       processados++;
     } catch (e) {
       // Erro inesperado: loga e deixa o arquivo no Inbox para a próxima rodada.
@@ -337,10 +374,11 @@ function processInbox() {
  *     processamento do Inbox (que já terminou) nem a outra fase.
  *   - Só inicia uma fase com pelo menos BACKFILL_AUTO_MIN_RESTANTE_MS
  *     sobrando do orçamento da rodada (margem de segurança).
- *   - Se o Gemini já se mostrou indisponível durante o Inbox (cota esgotada
- *     ou instabilidade tipo 503), a fase de estruturas (que chama o Gemini)
- *     nem tenta — seria mais um erro na certa. A fase de miniaturas roda
- *     mesmo assim: ela não usa o Gemini.
+ *   - Se o Gemini se mostrou indisponível EM GERAL durante o Inbox
+ *     (MAX_TRANSITORIOS_CONSECUTIVOS arquivos seguidos com erro transitório —
+ *     cota esgotada ou instabilidade tipo 503), a fase de estruturas (que
+ *     chama o Gemini) nem tenta — seria mais um erro na certa. A fase de
+ *     miniaturas roda mesmo assim: ela não usa o Gemini.
  */
 function rodarBackfillsOportunistas_(cfg, inicio, geminiIndisponivel) {
   var prazo = inicio + TIME_BUDGET_MS;
@@ -388,13 +426,20 @@ function rodarBackfillsOportunistas_(cfg, inicio, geminiIndisponivel) {
  * Processa um único arquivo do Inbox. Todo caminho termina em exatamente um
  * destes estados:
  *   - movido para Processados + registro 'ok';
- *   - movido para Falhas + registro de falha;
- *   - deixado no Inbox sem registro novo, retornando { erroTransitorio: true }
- *     para o chamador encerrar a rodada (Gemini indisponível: cota esgotada
- *     ou instabilidade transitória tipo 503).
+ *   - movido para Falhas + registro de falha ('too_large' ou 'gemini_error' —
+ *     inclusive o erro transitório promovido a permanente após
+ *     MAX_RODADAS_TRANSITORIAS_POR_ARQUIVO rodadas);
+ *   - deixado no Inbox SEM gravar nada no banco, retornando
+ *     { erroTransitorio: true } (Gemini indisponível para este arquivo nesta
+ *     rodada: cota esgotada ou instabilidade transitória tipo 503), com o
+ *     contador de rodadas transitórias do arquivo incrementado em Script
+ *     Properties — o chamador PULA o arquivo e segue para o próximo.
+ * Em todo desfecho terminal (ok/gemini_error/too_large) o contador de rodadas
+ * transitórias do arquivo é apagado.
  *
  * `prazo` (timestamp ms) é o orçamento de tempo da rodada: a espera antes da
- * retentativa de erro transitório só acontece se couber nele.
+ * retentativa de erro transitório (e o poll de upload do Gemini) só continuam
+ * enquanto couberem nele.
  */
 function processarArquivo_(cfg, file, mediaType, mime, prazo) {
   var fileId = file.getId();
@@ -409,6 +454,7 @@ function processarArquivo_(cfg, file, mediaType, mime, prazo) {
   if (existente && existente.processing_status === 'ok') {
     Logger.log('Já registrado com sucesso no Supabase, só movendo para Processados: %s', fileName);
     moverParaProcessados_(cfg, file);
+    limparContadorTransitorio_(fileId);
     return;
   }
   if (existente) {
@@ -423,31 +469,34 @@ function processarArquivo_(cfg, file, mediaType, mime, prazo) {
     Logger.log('Arquivo > 50 MB (%s bytes), movendo para Falhas: %s', String(file.getSize()), fileName);
     salvarNoSupabase_(cfg, montarRegistroBase_(file, mediaType, 'too_large', convencao), existente);
     moverPara_(file, cfg.FOLDER_FALHAS_ID);
+    limparContadorTransitorio_(fileId);
     return;
   }
 
   // Upload para a Gemini File API + classificação (com 1 retry no parse).
   // Erro TRANSITÓRIO (cota 429 ou instabilidade 5xx/UNAVAILABLE) NÃO é falha
   // do arquivo: espera 20 s (se couber no budget de tempo da rodada) e tenta
-  // 1 vez de novo; se continuar transitório, sinaliza ao chamador e deixa o
-  // arquivo intocado no Inbox.
+  // 1 vez de novo; se continuar transitório, incrementa o contador de rodadas
+  // do arquivo e sinaliza ao chamador, deixando o arquivo intocado no Inbox —
+  // exceto quando o contador atinge MAX_RODADAS_TRANSITORIAS_POR_ARQUIVO, aí
+  // o erro é promovido a permanente (gemini_error + Falhas).
   var classificacao = null;
   try {
-    classificacao = analisarComGemini_(cfg, file, mime);
+    classificacao = analisarComGemini_(cfg, file, mime, prazo);
   } catch (e) {
     if (e && e.erroTransitorio) {
       if (prazo && Date.now() + ESPERA_TRANSITORIA_MS > prazo) {
         Logger.log('Erro transitório do Gemini e sem tempo para retentativa nesta rodada: %s', fileName);
-        return { erroTransitorio: true };
+        return registrarTransitorioOuEscalar_(cfg, file, mediaType, convencao, existente);
       }
       Logger.log('Erro transitório do Gemini (%s); aguardando %s s para uma única retentativa: %s',
         e.message.slice(0, 120), String(ESPERA_TRANSITORIA_MS / 1000), fileName);
       Utilities.sleep(ESPERA_TRANSITORIA_MS);
       try {
-        classificacao = analisarComGemini_(cfg, file, mime);
+        classificacao = analisarComGemini_(cfg, file, mime, prazo);
       } catch (e2) {
         if (e2 && e2.erroTransitorio) {
-          return { erroTransitorio: true };
+          return registrarTransitorioOuEscalar_(cfg, file, mediaType, convencao, existente);
         }
         console.error('Falha no Gemini para "' + fileName + '": ' + e2.message);
       }
@@ -459,6 +508,7 @@ function processarArquivo_(cfg, file, mediaType, mime, prazo) {
   if (!classificacao) {
     salvarNoSupabase_(cfg, montarRegistroBase_(file, mediaType, 'gemini_error', convencao), existente);
     moverPara_(file, cfg.FOLDER_FALHAS_ID);
+    limparContadorTransitorio_(fileId);
     return;
   }
 
@@ -472,12 +522,64 @@ function processarArquivo_(cfg, file, mediaType, mime, prazo) {
   registro.embedding = gerarEmbeddingSeguro_(cfg, registro);
   salvarNoSupabase_(cfg, registro, existente);
   moverParaProcessados_(cfg, file);
+  limparContadorTransitorio_(fileId);
   Logger.log('OK: %s', fileName);
 }
 
+/**
+ * Registra mais uma rodada de erro transitório para o arquivo e decide entre
+ * pular ou escalar. O contador vive em Script Properties
+ * ("transient:<fileId>"), e NÃO no banco nem no próprio arquivo: um arquivo
+ * novo ainda não tem registro no banco (e o contrato do erro transitório é
+ * não gravar NADA), e a descrição do arquivo no Drive é visível ao usuário —
+ * Script Properties é o único lugar invisível e persistente entre rodadas.
+ *
+ * Enquanto o contador for menor que MAX_RODADAS_TRANSITORIAS_POR_ARQUIVO,
+ * devolve { erroTransitorio: true } (o arquivo fica no Inbox e o chamador o
+ * pula). Ao atingir o limite, o erro deixa de ser tratado como transitório —
+ * na prática é um erro persistente DAQUELE arquivo (ex.: 500 determinístico
+ * do Gemini em certos vídeos): registra processing_status='gemini_error' pelo
+ * caminho normal, move para Falhas, apaga o contador e retorna undefined
+ * (desfecho terminal, como qualquer erro permanente).
+ */
+function registrarTransitorioOuEscalar_(cfg, file, mediaType, convencao, existente) {
+  var fileId = file.getId();
+  var n = lerContadorTransitorio_(fileId) + 1;
+  if (n < MAX_RODADAS_TRANSITORIAS_POR_ARQUIVO) {
+    PropertiesService.getScriptProperties()
+      .setProperty(PROP_TRANSITORIO_PREFIXO + fileId, String(n));
+    Logger.log('Rodada com erro transitório %s/%s para "%s".',
+      String(n), String(MAX_RODADAS_TRANSITORIAS_POR_ARQUIVO), file.getName());
+    return { erroTransitorio: true };
+  }
+  Logger.log('Erro transitório persistente após %s rodadas — promovendo a gemini_error e movendo para Falhas: %s',
+    String(MAX_RODADAS_TRANSITORIAS_POR_ARQUIVO), file.getName());
+  salvarNoSupabase_(cfg, montarRegistroBase_(file, mediaType, 'gemini_error', convencao), existente);
+  moverPara_(file, cfg.FOLDER_FALHAS_ID);
+  limparContadorTransitorio_(fileId);
+}
+
+/** Lê o nº de rodadas em que o arquivo já falhou de forma transitória (0 se nunca). */
+function lerContadorTransitorio_(fileId) {
+  var v = PropertiesService.getScriptProperties()
+    .getProperty(PROP_TRANSITORIO_PREFIXO + fileId);
+  var n = parseInt(v, 10);
+  return (isNaN(n) || n < 0) ? 0 : n;
+}
+
+/**
+ * Apaga o contador de rodadas transitórias do arquivo — chamado em TODO
+ * desfecho terminal (ok/gemini_error/too_large), para o contador não vazar
+ * para um eventual reprocesso futuro do mesmo arquivo.
+ */
+function limparContadorTransitorio_(fileId) {
+  PropertiesService.getScriptProperties()
+    .deleteProperty(PROP_TRANSITORIO_PREFIXO + fileId);
+}
+
 /** Pipeline completo do Gemini para um arquivo: upload + classificação. */
-function analisarComGemini_(cfg, file, mime) {
-  var geminiFile = uploadParaGemini_(cfg, file, mime);
+function analisarComGemini_(cfg, file, mime, prazo) {
+  var geminiFile = uploadParaGemini_(cfg, file, mime, prazo);
   return classificarComRetry_(cfg, geminiFile);
 }
 
@@ -717,9 +819,11 @@ function lancarErroGemini_(etapa, res) {
 
 /**
  * Sobe o arquivo para a Gemini File API (protocolo resumable) e espera o
- * estado ACTIVE. Retorna { uri, mimeType }.
+ * estado ACTIVE. O poll respeita também o `prazo` da rodada (quando
+ * informado) — sem isso, um vídeo lento de processar podia consumir a rodada
+ * inteira sozinho (60 iterações × 5 s = 5 min). Retorna { uri, mimeType }.
  */
-function uploadParaGemini_(cfg, file, mime) {
+function uploadParaGemini_(cfg, file, mime, prazo) {
   var bytes = file.getBlob().getBytes();
 
   // Passo 1: iniciar a sessão resumable.
@@ -764,7 +868,7 @@ function uploadParaGemini_(cfg, file, mime) {
 
   // Passo 3: poll até ACTIVE (vídeos passam por PROCESSING).
   var tentativas = 0;
-  while (info.state === 'PROCESSING' && tentativas < 60) {
+  while (info.state === 'PROCESSING' && tentativas < 60 && (!prazo || Date.now() < prazo)) {
     Utilities.sleep(5000);
     tentativas++;
     var res = UrlFetchApp.fetch(GEMINI_BASE + '/v1beta/' + info.name, {
@@ -779,10 +883,11 @@ function uploadParaGemini_(cfg, file, mime) {
   if (info.state !== 'ACTIVE') {
     var errEstado = new Error('Arquivo no Gemini não ficou ACTIVE (estado: ' + info.state + ').');
     if (info.state === 'PROCESSING') {
-      // Ainda processando após o timeout do poll: transitório — o arquivo
-      // fica no Inbox e a próxima rodada tenta de novo. Estado FAILED segue
-      // permanente (vai a Falhas): senão um arquivo que o Gemini não consegue
-      // processar reciclaria no Inbox para sempre, travando o pipeline.
+      // Ainda processando após o timeout do poll (ou o orçamento de tempo da
+      // rodada acabou): transitório — o arquivo fica no Inbox e a próxima
+      // rodada tenta de novo (até o limite de rodadas por arquivo). Estado
+      // FAILED segue permanente (vai a Falhas): senão um arquivo que o Gemini
+      // não consegue processar reciclaria no Inbox para sempre.
       errEstado.erroTransitorio = true;
     }
     throw errEstado;

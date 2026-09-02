@@ -33,15 +33,19 @@ com o motivo (visível na aba **Pendências** do app):
 | Motivo | O que fazer |
 |---|---|
 | `too_large` (arquivo > 50 MB) | Comprima o vídeo (ex.: HandBrake, ou exportar em 720p) e solte o novo arquivo no **Inbox**. Apague o original de Falhas depois. |
-| `gemini_error` (falha na transcrição/classificação) | É um erro **permanente** do arquivo (ex.: pedido inválido, bloqueio de segurança, resposta sem JSON mesmo após retry). Se suspeitar que foi pontual, arraste o arquivo de volta para o **Inbox** para reprocessar. O registro de falha existente é **atualizado** com a transcrição e a classificação (vira `ok`) — não é criada linha duplicada, e o motivo de falha some sozinho da fila de pendências. |
+| `gemini_error` (falha na transcrição/classificação) | É um erro **permanente** do arquivo (ex.: pedido inválido, bloqueio de segurança, resposta sem JSON mesmo após retry) — ou um erro "transitório" que **persistiu por 4 rodadas** seguidas do trigger no mesmo arquivo (ex.: um vídeo específico em que o Gemini devolve 500 sempre): ele vai para Falhas para não segurar a fila. Se suspeitar que foi pontual, arraste o arquivo de volta para o **Inbox** para reprocessar. O registro de falha existente é **atualizado** com a transcrição e a classificação (vira `ok`) — não é criada linha duplicada, e o motivo de falha some sozinho da fila de pendências. |
 
-**Instabilidade do Gemini (503 e afins) NÃO vai mais para Falhas.** Quando o
+**Instabilidade do Gemini (503 e afins) NÃO trava a fila.** Quando o
 Gemini devolve um erro transitório — HTTP 503/500/502/504 ou status
 `UNAVAILABLE`/`INTERNAL` (ex.: *"This model is currently experiencing high
-demand"*) —, o arquivo **fica no Inbox** e a rodada encerra sem marcar nada
-como falha; o trigger seguinte tenta de novo e o problema se resolve sozinho.
-Se você encontrar arquivos em Falhas de antes dessa mudança que caíram por
-503, basta arrastá-los de volta ao Inbox.
+demand"*) —, o arquivo é **pulado**: fica no Inbox sem marcar nada como
+falha, e a rodada **segue para os próximos arquivos**; o trigger seguinte
+tenta o arquivo pulado de novo. Se o MESMO arquivo falhar de forma
+transitória por 4 rodadas seguidas (é o caso do erro "transitório" que na
+verdade é determinístico daquele arquivo), ele é promovido a `gemini_error`
+e vai para **Falhas**, com registro visível na fila de pendências — a fila
+dos demais nunca fica presa atrás dele. Se você encontrar arquivos em Falhas
+que caíram por 503, basta arrastá-los de volta ao Inbox.
 
 ## Cota e instabilidade do Gemini (erros transitórios)
 
@@ -52,14 +56,22 @@ instável (HTTP 503 "high demand", 500/502/504) — o tratamento é o mesmo.
 
 **O que acontece:** o script espera 20 segundos e tenta mais uma vez (se
 ainda couber no orçamento de tempo da rodada); se o erro transitório
-persistir, ele encerra a rodada e **deixa os arquivos restantes no Inbox**,
-sem marcar nada como falha. Nas próximas rodadas do trigger (a cada 30
-minutos) os arquivos entram sozinhos, conforme a cota se recompõe ou o
-serviço se estabiliza.
+persistir, aquele arquivo é **pulado** — fica no Inbox, sem marcar nada como
+falha — e a rodada **segue para o próximo**. Só quando 2 arquivos SEGUIDOS
+falham de forma transitória (sinal de indisponibilidade geral: cota do dia
+esgotada ou instabilidade do serviço) a rodada encerra e **deixa os arquivos
+restantes no Inbox**. Nas próximas rodadas do trigger (a cada 30 minutos) os
+arquivos entram sozinhos, conforme a cota se recompõe ou o serviço se
+estabiliza.
 
 **O que você precisa fazer:** nada. É transitório e se resolve sozinho — em
 lotes grandes, pode levar algumas horas (ou até o dia seguinte, no caso do
-limite diário) para a fila esvaziar.
+limite diário) para a fila esvaziar. E se um arquivo específico falhar de
+forma "transitória" por 4 rodadas seguidas, ele vai sozinho para **Falhas**
+com `gemini_error` (visível em Pendências) — a fila nunca fica travada atrás
+de um único arquivo. Na ingestão do YouTube o comportamento é o mesmo: o
+vídeo problemático é pulado nas rodadas e, após 4 rodadas falhando, é marcado
+com status `erro` (o motivo fica em `erro_transcricao`).
 
 ## Busca: modo "Exata" e modo "Por ideia"
 
