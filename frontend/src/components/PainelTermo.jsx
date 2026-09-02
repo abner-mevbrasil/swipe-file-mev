@@ -1,5 +1,7 @@
 import { useEffect, useState } from 'react';
-import { buscarVideosDoTermo, buscarTrechosComTermo, linkYoutubeComTempo } from '../lib/nuvem';
+import { buscarVideosDoTermo, buscarTrechosComTermo, buscarAdsSimilaresATermo, linkYoutubeComTempo } from '../lib/nuvem';
+import AdCard from './AdCard';
+import AdModal from './AdModal';
 
 /** Destaca as ocorrências (case-insensitive) do termo dentro do texto do trecho. */
 function TrechoDestacado({ texto, termo }) {
@@ -95,6 +97,86 @@ function VideoDoTermo({ video, termo }) {
 }
 
 /**
+ * Seção "Anúncios parecidos": cruza o termo com o acervo de anúncios salvos
+ * (cluster_termos.embedding × ads.embedding, migration 011 — RPC
+ * `ads_similares_a_termo`). Cards no mesmo padrão visual da Galeria (reusa
+ * `AdCard`, com o badge de afinidade que a busca "Por ideia" já mostra) —
+ * clicar num card abre o `AdModal` completo, exatamente como na Galeria.
+ * Não há como o banco distinguir "termo sem cluster ainda" de "tem cluster
+ * mas nenhum anúncio ficou parecido o bastante" — as duas viram lista vazia,
+ * então a mensagem de estado vazio cobre as duas.
+ *
+ * `selecionado`/`onSelecionar` vêm de fora (do PainelTermo) só para o
+ * atalho de Esc coordenar as duas camadas de overlay: com o AdModal aberto,
+ * Esc precisa fechar SÓ ele, não o painel inteiro por trás.
+ */
+function AdsParecidos({ termo, selecionado, onSelecionar }) {
+  const [ads, setAds] = useState(null); // null = ainda carregando a 1ª vez
+  const [carregando, setCarregando] = useState(true);
+  const [erro, setErro] = useState(null);
+  const [tentativa, setTentativa] = useState(0);
+
+  useEffect(() => {
+    let cancelado = false;
+    async function carregar() {
+      setCarregando(true);
+      setErro(null);
+      try {
+        const lista = await buscarAdsSimilaresATermo(termo);
+        if (!cancelado) setAds(lista);
+      } catch (e) {
+        if (!cancelado) setErro(`Não foi possível carregar os anúncios parecidos: ${e.message}`);
+      } finally {
+        if (!cancelado) setCarregando(false);
+      }
+    }
+    carregar();
+    return () => { cancelado = true; };
+  }, [termo, tentativa]);
+
+  /**
+   * Reflete uma edição feita no AdModal (ex.: marcar "testado", editar tags)
+   * de volta no card por trás — mesmo padrão de `aoSalvarNoModal` na Galeria.
+   * Merge (não substituição): `atualizarAd` devolve só as colunas de `ads`
+   * (`.update().select()` direto na tabela), sem `similarity` — substituir o
+   * item inteiro apagaria o badge "% afim" do card até o painel reabrir.
+   */
+  function aoSalvarNoModal(atualizado) {
+    setAds((lista) => (lista ?? []).map((a) => (a.id === atualizado.id ? { ...a, ...atualizado } : a)));
+    onSelecionar((sel) => (sel ? { ...sel, ...atualizado } : sel));
+  }
+
+  return (
+    <section className="ads-parecidos">
+      <h3 className="ads-parecidos-titulo">Anúncios parecidos</h3>
+
+      {carregando ? (
+        <p className="estado-vazio-mini">Carregando anúncios parecidos…</p>
+      ) : erro ? (
+        <p className="erro">
+          {erro}{' '}
+          <button type="button" className="btn-mini" onClick={() => setTentativa((t) => t + 1)}>
+            Tentar de novo
+          </button>
+        </p>
+      ) : ads.length === 0 ? (
+        <p className="estado-vazio-mini">termo ainda sem grupo semântico</p>
+      ) : (
+        <div className="grid grid-compacta">
+          {ads.map((ad) => (
+            <AdCard key={ad.id} ad={ad} mostrarAfinidade onClick={() => onSelecionar(ad)} />
+          ))}
+        </div>
+      )}
+
+      {selecionado && (
+        <AdModal ad={selecionado} onFechar={() => onSelecionar(null)} onSaved={aoSalvarNoModal} />
+      )}
+    </section>
+  );
+}
+
+/**
  * Painel (overlay) do termo clicado: lista os vídeos onde ele aparece,
  * ordenados pela contagem no vídeo; cada vídeo expande para os trechos com
  * timestamp que contêm o termo.
@@ -112,6 +194,10 @@ export default function PainelTermo({
   const [videos, setVideos] = useState([]);
   const [carregando, setCarregando] = useState(true);
   const [erro, setErro] = useState(null);
+  // Anúncio aberto no AdModal da seção "Anúncios parecidos" — vive aqui (não
+  // dentro de AdsParecidos) só para o atalho de Esc abaixo coordenar as duas
+  // camadas de overlay.
+  const [adSelecionado, setAdSelecionado] = useState(null);
 
   useEffect(() => {
     let cancelado = false;
@@ -133,11 +219,17 @@ export default function PainelTermo({
 
   useEffect(() => {
     function aoTeclar(e) {
-      if (e.key === 'Escape') onFechar();
+      if (e.key !== 'Escape') return;
+      // Com o AdModal (anúncio parecido) aberto por cima, Esc fecha só ele
+      // — o próprio AdModal também escuta Esc e faz o mesmo fechamento
+      // (chamada dupla e idempotente, sem efeito colateral); sem este guard,
+      // o painel inteiro fecharia junto por trás do modal do anúncio.
+      if (adSelecionado) { setAdSelecionado(null); return; }
+      onFechar();
     }
     window.addEventListener('keydown', aoTeclar);
     return () => window.removeEventListener('keydown', aoTeclar);
-  }, [onFechar]);
+  }, [onFechar, adSelecionado]);
 
   return (
     <div className="modal-backdrop" onClick={onFechar}>
@@ -173,6 +265,8 @@ export default function PainelTermo({
             </ul>
           </>
         )}
+
+        <AdsParecidos termo={termo} selecionado={adSelecionado} onSelecionar={setAdSelecionado} />
       </div>
     </div>
   );
