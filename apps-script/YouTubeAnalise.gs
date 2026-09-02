@@ -30,9 +30,10 @@
  *      acompanha automaticamente: um vídeo entra na fila de análise assim
  *      que `processarTranscricoes()` (Fase 1) termina de transcrevê-lo.
  *
- *   2. CLUSTERIZAÇÃO: busca em `termos_globais` até ~100 termos (n entre 2
- *      e 5, pelo menos 5 ocorrências no total) que ainda não têm linha em
- *      `cluster_termos`, gera o embedding de cada um (gemini-embedding-001,
+ *   2. CLUSTERIZAÇÃO: busca em `termos_globais` até ~100 termos (n entre 1 e
+ *      5 — inclui palavras soltas, não só frases — presentes em pelo menos 3
+ *      vídeos distintos) que ainda não têm linha em `cluster_termos`, gera
+ *      o embedding de cada um (gemini-embedding-001,
  *      768d, normalizado L2 — mesmo padrão do Code.gs; tenta em LOTE via
  *      batchEmbedContents, caindo para embedContent individual se o lote
  *      falhar por qualquer motivo que não seja cota) e chama o RPC
@@ -75,7 +76,7 @@ var YTA_LIMITE_EXECUCAO_MS = 5 * 60 * 1000;    // orçamento de execução da ro
 var YTA_MARGEM_EXECUCAO_MS = 60 * 1000;        // para faltando isso, encerra a rodada
 
 var YTA_LOTE_ANALISE = 20;               // vídeos por chamada do RPC analisar_videos_pendentes
-var YTA_MIN_OCORRENCIAS_CLUSTER = 5;     // total_ocorrencias mínimo em termos_globais p/ virar candidato a cluster
+var YTA_MIN_QTD_VIDEOS_CLUSTER = 3;      // qtd_videos mínimo em termos_globais p/ virar candidato a cluster (revisão: total_ocorrencias premiava repetição num vídeo só; qtd_videos é a métrica de "repete de verdade")
 var YTA_POOL_CANDIDATOS_CLUSTER = 200;   // candidatos buscados em termos_globais antes de excluir os já clusterizados
 var YTA_MAX_TERMOS_CLUSTER_RODADA = 100; // no máximo esses termos NOVOS clusterizados por rodada
 var YTA_LOTE_EMBEDDING = 20;             // termos por chamada de batchEmbedContents
@@ -226,7 +227,7 @@ function chamarRpcAnalisarPendentesYTA_(cfg, limite) {
 function rodarClusterizacaoYTA_(cfg, prazo) {
   var candidatos = buscarTermosCandidatosClusterYTA_(cfg, YTA_POOL_CANDIDATOS_CLUSTER);
   if (!candidatos.length) {
-    Logger.log('Clusterização: nenhum termo candidato em termos_globais (>= %s ocorrências).', String(YTA_MIN_OCORRENCIAS_CLUSTER));
+    Logger.log('Clusterização: nenhum termo candidato em termos_globais (presente em >= %s vídeo(s)).', String(YTA_MIN_QTD_VIDEOS_CLUSTER));
     return;
   }
 
@@ -269,11 +270,19 @@ function rodarClusterizacaoYTA_(cfg, prazo) {
   Logger.log('Clusterização: %s termo(s) atribuído(s) a um cluster nesta rodada.', String(atribuidos));
 }
 
-/** Até `limite` termos de termos_globais (n 2..5, >= YTA_MIN_OCORRENCIAS_CLUSTER), mais frequentes primeiro. */
+/**
+ * Até `limite` termos de termos_globais (n 1..5 — inclui palavras soltas,
+ * não só frases; ver revisão: com n>=2 uma palavra sozinha nunca ganhava
+ * cluster, o que matava o cruzamento Nuvem×Acervo no modo padrão para
+ * qualquer busca de 1 palavra — >= YTA_MIN_QTD_VIDEOS_CLUSTER vídeos
+ * distintos), mais presentes primeiro. qtd_videos no lugar de
+ * total_ocorrencias: total_ocorrencias premia um termo repetido várias vezes
+ * NUM SÓ vídeo, não um termo que repete de verdade pelo canal.
+ */
 function buscarTermosCandidatosClusterYTA_(cfg, limite) {
-  var url = cfg.SUPABASE_URL + '/rest/v1/termos_globais?select=termo,n,total_ocorrencias' +
-    '&n=gte.2&n=lte.5&total_ocorrencias=gte.' + String(YTA_MIN_OCORRENCIAS_CLUSTER) +
-    '&order=total_ocorrencias.desc&limit=' + String(limite);
+  var url = cfg.SUPABASE_URL + '/rest/v1/termos_globais?select=termo,n,qtd_videos' +
+    '&n=gte.1&n=lte.5&qtd_videos=gte.' + String(YTA_MIN_QTD_VIDEOS_CLUSTER) +
+    '&order=qtd_videos.desc&limit=' + String(limite);
   var res = UrlFetchApp.fetch(url, { headers: supabaseHeadersYTA_(cfg), muteHttpExceptions: true });
   if (res.getResponseCode() >= 300) {
     throw new Error('Supabase GET (termos_globais) falhou (' + res.getResponseCode() + '): ' + res.getContentText());
