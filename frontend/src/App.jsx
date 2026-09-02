@@ -3,6 +3,7 @@ import { supabase } from './lib/supabase';
 import Login from './components/Login';
 import Galeria from './components/Galeria';
 import Pendencias from './components/Pendencias';
+import Nuvem from './components/Nuvem';
 
 export default function App() {
   const [sessao, setSessao] = useState(undefined); // undefined = ainda checando
@@ -42,13 +43,20 @@ export default function App() {
           >
             Pendências
           </button>
+          <button
+            type="button"
+            className={aba === 'nuvem' ? 'aba ativa' : 'aba'}
+            onClick={() => setAba('nuvem')}
+          >
+            Nuvem
+          </button>
         </nav>
         <button type="button" className="btn-mini" onClick={() => supabase.auth.signOut()}>
           Sair
         </button>
       </header>
       <main>
-        {aba === 'galeria' ? <Galeria /> : <Pendencias />}
+        {aba === 'galeria' ? <Galeria /> : aba === 'pendencias' ? <Pendencias /> : <Nuvem />}
       </main>
     </div>
   );
