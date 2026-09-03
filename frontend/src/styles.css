@@ -575,7 +575,7 @@ main { padding: 14px 20px 40px; max-width: 1600px; margin: 0 auto; }
 
 .nuvem { display: flex; flex-direction: column; }
 
-/* Dois seletores lado a lado: visualização (Grafo/Nuvem) e modo (Palavras/
+/* Dois seletores lado a lado: visualização (Mapa/Nuvem/Tendências) e modo (Palavras/
    Frases/Grupos) — cada um reaproveita a mesma pílula de botões (.modo-busca). */
 .nuvem-cabecalho { display: flex; flex-wrap: wrap; gap: 10px; align-items: center; }
 
@@ -615,136 +615,83 @@ main { padding: 14px 20px 40px; max-width: 1600px; margin: 0 auto; }
 .termo-cloud-medio { color: var(--texto); }
 .termo-cloud-alto { color: var(--acento); font-weight: 700; }
 
-/* ---------- Grafo de conexões (visualização padrão da aba) ---------- */
+/* ---------- Mapa de assuntos (visualização padrão da aba) ---------- */
 
-/* Grafo + painel do termo lado a lado (dock, não overlay — ver PainelTermo.jsx
-   modo="dock"): o grafo permanece visível e clicável enquanto o painel está
-   aberto, resolvendo o achado de produto "fica difícil isolar a palavra e ver
-   as ligações dela" (o modal cheio de antes cobria o grafo inteiro). No
-   mobile o painel vira bottom-sheet (position: fixed, ver .painel-termo-dock
-   abaixo) e sai do fluxo, então esta grade some sozinha sem precisar de
-   media query aqui. */
-/* min-width:0 nos dois níveis a seguir (não só um) é o que faz esta grade
-   não entrar num loop de crescimento: `.nuvem` é `flex-direction:column`,
-   então `.grafo-com-painel` é item no eixo CRUZADO (largura) — sem
-   min-width:0 nela, o min-content da cadeia inteira (o <canvas> tem largura
-   CSS explícita, ajustada via JS a cada resize — ver `ajustarTamanho` em
-   GrafoTermos.jsx) vence o `align-items:stretch` padrão e força a largura a
-   crescer pro tamanho do conteúdo; essa largura maior é lida de volta pelo
-   ResizeObserver do canvas, que ajusta o canvas pra ela — maior ainda —
-   realimentando um crescimento sem fim (medido na prática: ~36px a mais de
-   largura a cada notificação, sem parar). `.grafo-area-principal` some no
-   eixo PRINCIPAL de `.grafo-com-painel` (flex-basis 0, não "auto" — "auto"
-   teria o mesmo problema de partir do tamanho do conteúdo antes de encolher)
-   pelo mesmo motivo. */
-.grafo-com-painel { display: flex; align-items: flex-start; gap: 16px; min-width: 0; }
-.grafo-area-principal { flex: 1 1 0%; min-width: 0; }
+/* Mapa + painel (do termo ou do grupo) lado a lado (dock, não overlay — ver
+   PainelTermo.jsx modo="dock"): o mapa permanece visível e clicável enquanto o
+   painel está aberto. No mobile o painel do termo vira bottom-sheet (position:
+   fixed, ver .painel-termo-dock abaixo) e sai do fluxo, então esta grade some
+   sozinha sem precisar de media query aqui. */
+/* min-width:0 nos dois níveis a seguir (não só um) evita um loop de
+   crescimento: `.nuvem` é `flex-direction:column`, então `.mapa-com-painel` é
+   item no eixo CRUZADO (largura) — sem min-width:0 nela, o min-content da
+   cadeia vence o `align-items:stretch` padrão e força a largura a crescer pro
+   tamanho do conteúdo. `.mapa-area-principal` some no eixo PRINCIPAL de
+   `.mapa-com-painel` (flex-basis 0, não "auto") pelo mesmo motivo. */
+.mapa-com-painel { display: flex; align-items: flex-start; gap: 16px; min-width: 0; }
+.mapa-area-principal { flex: 1 1 0%; min-width: 0; }
 
-.grafo { display: flex; flex-direction: column; gap: 8px; }
+.mapa { display: flex; flex-direction: column; gap: 8px; }
 
-.grafo-controles {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  gap: 10px 18px;
-  padding: 4px 0;
-}
+.mapa-lead { margin: 0; font-size: 13px; color: var(--texto-suave); }
+.mapa-lead strong { color: var(--texto); }
 
-.grafo-corte { flex: 1 1 260px; max-width: 360px; }
-.grafo-corte span { font-size: 12px; color: var(--texto-suave); }
-.grafo-corte input[type="range"] {
-  width: 100%;
-  accent-color: var(--acento);
-  background: none;
-  border: none;
-  padding: 0;
-  margin-top: 4px;
-}
+/* Chip "N genéricos escondidos": o critério da poda fica visível, e a lista
+   abre pra conferir/banir — nunca esconder termo sem dizer por quê. */
+.mapa-genericos .btn-mini { text-align: left; }
+.mapa-genericos-sub { color: var(--texto-suave); font-weight: 400; }
+.mapa-genericos-lista { display: flex; flex-wrap: wrap; gap: 4px 6px; padding: 8px 0 0; }
+.mapa-genericos-lista .erro { flex: 1 1 100%; margin: 0 0 4px; }
+.mapa-chip-generico { color: var(--texto-suave); }
+.mapa-chip-generico small, .mapa-chip-btn small { font-size: 10px; opacity: 0.75; font-variant-numeric: tabular-nums; }
+.mapa-chip-btn { cursor: pointer; font: inherit; font-size: 12px; color: var(--acento); background: var(--acento-suave); border-color: transparent; }
+.mapa-chip-btn:hover { border-color: var(--acento); }
+.mapa-nota { flex: 1 1 100%; margin: 6px 0 0; font-size: 12px; color: var(--texto-suave); }
+.mapa-nota code { font-size: 11px; background: var(--fundo); padding: 1px 4px; border-radius: 3px; }
 
-.grafo-toggle-videos {
-  display: inline-flex;
-  align-items: center;
-  gap: 8px;
-  font-size: 13px;
-  color: var(--texto-suave);
-  cursor: pointer;
-}
-.grafo-toggle-videos.ativo { color: var(--texto); font-weight: 600; }
-.grafo-toggle-videos input[type="checkbox"] {
-  width: 18px;
-  height: 18px;
-  margin: 0;
-  accent-color: var(--acento);
-  cursor: pointer;
-}
-.grafo-toggle-videos:has(input:disabled) { color: var(--texto-suave); opacity: 0.55; cursor: not-allowed; }
-/* Dentro do PainelTermo (aberto a partir do grafo) o toggle fica junto do
-   título, antes da lista de vídeos — precisa de respiro nas duas pontas. */
-.painel-termo .grafo-toggle-videos { display: flex; margin: -2px 0 14px; }
-
-/* Área do canvas: cartão com borda igual ao resto do app; a altura real do
-   <canvas> é fixada em JS (GrafoTermos) pro devicePixelRatio ficar nítido —
-   aqui só a moldura e o corte de overflow durante pan/zoom. */
-.grafo-canvas-area {
-  position: relative;
-  width: 100%;
-  overflow: hidden;
+/* Cartão do SVG: a altura do <svg> é fixada inline (mobile/desktop); o
+   viewBox enquadra o quadro inteiro dentro dela — nunca corta. */
+.mapa-corpo { display: flex; gap: 14px; align-items: flex-start; min-width: 0; }
+.mapa-svg-wrap {
+  flex: 1 1 0%;
+  min-width: 0;
   background: var(--superficie);
   border: 1px solid var(--borda);
   border-radius: var(--raio);
   box-shadow: var(--sombra);
+  padding: 10px 10px 8px;
 }
-.grafo-canvas { display: block; cursor: grab; touch-action: none; }
+.mapa-svg { display: block; width: 100%; }
+.mapa-grupo { cursor: pointer; }
+.mapa-termo { cursor: pointer; }
+.mapa-termo:hover text, .mapa-termo:hover { fill: var(--acento); }
+.mapa-dica { margin: 6px 0 0; font-size: 12px; color: var(--texto-suave); text-align: center; }
+.mapa-dica strong { color: var(--texto); }
 
-.grafo-overlay-msg {
-  position: absolute;
-  inset: 0;
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  margin: 0;
-  padding: 16px;
-  text-align: center;
-  pointer-events: none;
-}
+/* Painel do grupo fixado: reusa a casca do .painel-termo-dock (mesma largura,
+   mesmo sticky, mesma borda) — é o mesmo lugar onde o PainelTermo aparece. */
+.mapa-painel-grupo { padding: 16px 16px 14px; }
+.mapa-painel-cor { display: block; width: 36px; height: 5px; border-radius: 3px; margin-bottom: 8px; }
+.mapa-painel-sub { margin: -6px 0 12px; font-size: 12px; color: var(--texto-suave); }
+.mapa-painel-h3 { margin: 14px 0 6px; font-size: 12px; text-transform: uppercase; letter-spacing: 0.04em; color: var(--texto-suave); font-weight: 600; }
+.mapa-lista-termos { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 5px; }
+.mapa-lista-termos li { display: grid; grid-template-columns: minmax(0, 1fr) 90px 34px; align-items: center; gap: 8px; font-size: 13px; }
+.mapa-lista-mais { color: var(--texto-suave); font-size: 12px; }
+.mapa-link { background: none; border: none; padding: 0; color: var(--acento); font: inherit; font-size: 13px; font-weight: 600; cursor: pointer; text-align: left; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.mapa-link:hover { text-decoration: underline; }
+.mapa-barra { display: inline-block; width: 100%; height: 6px; border-radius: 3px; background: var(--fundo); overflow: hidden; }
+.mapa-barra > span { display: block; height: 100%; border-radius: 3px; }
+.mapa-num { font-size: 12px; color: var(--texto-suave); text-align: right; font-variant-numeric: tabular-nums; white-space: nowrap; }
+.mapa-lista-ligacoes { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 8px; }
+.mapa-lista-ligacoes li { display: flex; flex-wrap: wrap; align-items: center; gap: 2px 8px; font-size: 13px; }
+.mapa-lista-ligacoes .mapa-link { white-space: normal; }
+.mapa-exemplo { flex: 1 1 100%; color: var(--texto-suave); font-size: 11px; }
+.mapa-dot { display: inline-block; width: 9px; height: 9px; border-radius: 50%; margin-right: 5px; vertical-align: -1px; }
 
-.grafo-legenda {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 6px 14px;
-  padding: 4px 2px 0;
-}
-.grafo-legenda-item {
-  display: inline-flex;
-  align-items: center;
-  gap: 6px;
-  font-size: 12px;
-  color: var(--texto-suave);
-}
-.grafo-legenda-cor {
-  width: 10px;
-  height: 10px;
-  border-radius: 50%;
-  flex: none;
-}
-
-/* Modo foco (clicar num nó): barra acima do canvas com o estado atual
-   ("estado visual claro de qual nó está focado", pedido do dono do produto)
-   e o botão de saída — some por completo quando nada está focado, e não
-   ocupa espaço reservado (evita layout shift ao entrar/sair do foco). */
-.grafo-foco-barra {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  justify-content: space-between;
-  gap: 8px 14px;
-  padding: 8px 12px;
-  background: var(--acento-suave);
-  border: 1px solid var(--borda);
-  border-radius: var(--raio);
-}
-.grafo-foco-info { font-size: 13px; color: var(--texto); }
-.grafo-foco-info strong { color: var(--acento); }
+/* Termos raros demais pra entrar num grupo: LISTADOS aqui, nunca desenhados
+   soltos no mapa (era isso que virava "amontoados separados" no grafo antigo). */
+.mapa-sem-grupo { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 6px; margin-top: 4px; }
+.mapa-sem-grupo-titulo { font-size: 12px; color: var(--texto-suave); margin-right: 4px; }
 
 /* ---------- Grupos (clusters) ---------- */
 
@@ -883,7 +830,7 @@ main { padding: 14px 20px 40px; max-width: 1600px; margin: 0 auto; }
 
 .painel-termo-titulo { margin: 0 0 10px; font-size: 18px; padding-right: 30px; }
 
-/* ---- modo="dock" (Grafo): painel ao lado, sem escurecer o grafo ---- */
+/* ---- modo="dock" (Mapa de assuntos): painel ao lado, sem escurecer o mapa ---- */
 
 /* Sem backdrop no desktop — só existe pra virar o scrim do bottom-sheet no
    mobile (media query lá embaixo). display:none aqui evita capturar cliques
@@ -1082,11 +1029,12 @@ main { padding: 14px 20px 40px; max-width: 1600px; margin: 0 auto; }
   .video-do-termo-meta { order: 3; flex: 1 1 100%; }
   .painel-termo { padding: 16px; max-height: calc(100vh - 24px); }
 
-  /* Painel do grafo (modo="dock") vira bottom-sheet flutuante (position:
-     fixed, ver .painel-termo-dock abaixo) em vez de ficar ao lado — sai do
-     fluxo normal sozinho, então `.grafo-com-painel` nem precisa mudar de
-     direção aqui: sobra só `.grafo-area-principal` no fluxo, que já ocupa a
-     largura toda. Show acompanha um scrim próprio atrás dele (o grafo em si
+  /* Painel do termo no mapa (modo="dock") vira bottom-sheet flutuante
+     (position: fixed, ver .painel-termo-dock abaixo) em vez de ficar ao lado
+     — sai do fluxo normal sozinho, então `.mapa-com-painel` nem precisa mudar
+     de direção aqui: sobra só `.mapa-area-principal` no fluxo, que já ocupa a
+     largura toda. O painel do GRUPO (.mapa-painel-grupo) não é fixed: empilha
+     abaixo do SVG (ver .mapa-corpo). Show acompanha um scrim próprio (o mapa em si
      não some, mas fica coberto enquanto o sheet está aberto — mesma noção de
      "clique no fundo fecha" do modo overlay). */
   .painel-termo-scrim {
@@ -1110,11 +1058,19 @@ main { padding: 14px 20px 40px; max-width: 1600px; margin: 0 auto; }
      reafirma o teto menor dos cards compactos do cruzamento no mobile. */
   .grid-compacta { grid-template-columns: repeat(auto-fill, minmax(130px, 1fr)); }
 
-  /* Grafo: os dois seletores (visualização + modo) ocupam a largura toda,
+  /* Nuvem: os dois seletores (visualização + modo) ocupam a largura toda,
      um por linha — lado a lado eles ficariam apertados demais em 390px. */
   .nuvem-cabecalho { flex-direction: column; align-items: stretch; }
   .nuvem-cabecalho .modo-busca button { flex: 1; }
-  .grafo-corte { flex-basis: 100%; max-width: none; }
+
+  /* Mapa: painel do grupo empilha abaixo do SVG e ocupa a largura toda; o
+     próprio .painel-termo-dock (fixed, bottom-sheet) não se aplica a ele. */
+  .mapa-corpo { flex-direction: column; }
+  /* No celular o mapa é uma miniatura: ponto de termo tem 2–3px, não é alvo
+     de toque. Aqui o toque na região sempre FIXA o grupo; o termo se escolhe
+     na lista do painel (alvos de 44px). */
+  .mapa-termo { pointer-events: none; }
+  .mapa-painel-grupo.painel-termo-dock { position: static; width: 100%; max-height: none; border-radius: var(--raio); padding: 14px; z-index: auto; }
 
   /* Tendências: as duas colunas (Em alta / Em queda) empilham em vez de
      lado a lado — em 390px não sobra largura pra sparkline + badge em duas
