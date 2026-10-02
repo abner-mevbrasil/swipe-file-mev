@@ -12,6 +12,11 @@ import { supabase } from './supabase';
 // `video_termos` inteiro (pode chegar a dezenas de milhares de linhas com o
 // acervo maduro). Cada função abaixo limita o que busca.
 export const LIMITE_NUVEM_PADRAO = 120; // "máx ~120 termos renderizados" (spec da Fase 3)
+// Mapa de assuntos: busca MAIS termos do que renderiza porque o topo do ranking
+// por nº de vídeos é ocupado por frases-cola ("faz sentido", "pode fazer"),
+// podadas depois no cliente (ver FRACAO_MAX_TERMO_RELEVANTE em lib/mapa.js) —
+// no acervo real (~276 vídeos) sobram bem mais de 150 relevantes em 450.
+export const LIMITE_BUSCA_MAPA = 450;
 const LIMITE_LINHAS_AGREGACAO_PERIODO = 8000; // teto de linhas de video_termos ao agregar por período (client-side)
 const LIMITE_VIDEOS_POR_TERMO = 200;
 const LIMITE_TRECHOS_POR_VIDEO = 300;
@@ -27,13 +32,13 @@ const LIMITE_VIDEOS_PERIODO = 5000;
 // linha ou duas do overlay sem exigir scroll extra.
 export const LIMITE_ADS_SIMILARES_PADRAO = 6;
 
-// ---- Grafo de conexões (Fase 3b) --------------------------------------
+// ---- Co-ocorrência e clusters (Mapa de assuntos / Tendências) ------------
 // Tamanho de lote dos `IN (...)` batelados contra video_termos/cluster_termos
 // — termos vêm da nuvem (até LIMITE_NUVEM_PADRAO), mas uma URL com 120
 // termos de uma vez é arriscada (query string longa, termos com espaço/
 // acento escapados). 30 por lote mantém a URL curta sem multiplicar demais
 // o número de requisições (120 termos ≈ 4 lotes).
-const TAMANHO_LOTE_GRAFO = 30;
+const TAMANHO_LOTE_TERMOS = 30;
 // Teto de linhas de video_termos por lote: um termo muito frequente pode
 // aparecer em quase todo vídeo do acervo (~276 hoje) — 30 termos assim
 // nesse volume ainda fica bem abaixo disto. Serve de trava de segurança,
@@ -42,15 +47,17 @@ const LIMITE_LINHAS_COOCORRENCIA_POR_LOTE = 12000;
 
 /**
  * Lista de `n`s (tamanho do n-grama) que cada modo da aba busca —
- * compartilhada entre a nuvem de spans e o grafo para não divergir.
+ * compartilhada entre a nuvem de spans e Tendências para não divergir.
  */
+/** Todos os tamanhos de n-grama (1 palavra a 5) — universo do Mapa de assuntos. */
+export const NS_TODOS = [1, 2, 3, 4, 5];
+
 export function nsParaModo(modo, tamanhoFrase) {
   if (modo === 'palavras') return [1];
   if (modo === 'frases') return tamanhoFrase === 'todas' ? [2, 3, 4, 5] : [tamanhoFrase];
-  // 'grupos': o grafo não lista clusters como cards — ele mostra o universo
-  // completo de termos (palavras + frases) e usa a COR do nó para expressar
-  // o agrupamento semântico, então precisa de todos os tamanhos de n-grama.
-  return [1, 2, 3, 4, 5];
+  // 'grupos' (e o Mapa de assuntos, que usa NS_TODOS direto): universo
+  // completo de termos, palavras + frases — o agrupamento é quem organiza.
+  return NS_TODOS;
 }
 
 /** Escapa "%" e "_" antes de montar um padrão ilike com texto digitado pelo usuário. */
@@ -77,7 +84,7 @@ export async function existemTermosNoAcervo() {
  * cima de `video_termos` com join em `videos`, limitado a
  * LIMITE_LINHAS_AGREGACAO_PERIODO linhas.
  */
-// Critério padrão de ordenação em toda a aba (nuvem, grafo e a seleção dos
+// Critério padrão de ordenação em toda a aba (nuvem, mapa e a seleção dos
 // termos de Tendências): `qtd_videos` (nº de vídeos DISTINTOS onde o termo
 // aparece) em vez de `total_ocorrencias` (soma bruta de menções) — sem isto,
 // um termo repetido dezenas de vezes num único vídeo (ex.: um jargão que o
@@ -258,6 +265,17 @@ export async function buscarAdsSimilaresATermo(termo, limite = LIMITE_ADS_SIMILA
 }
 
 /**
+ * Bane um termo da Nuvem: insere em `termos_ignorados` (migration 012 — a view
+ * `termos_globais` já exclui quem está lá, então some de todas as visões na
+ * próxima consulta). Policy de insert pro dono existe na mesma migration
+ * ("dono pode inserir termos_ignorados"). Termo já banido (PK) não é erro.
+ */
+export async function ignorarTermo(termo) {
+  const { error } = await supabase.from('termos_ignorados').insert({ termo });
+  if (error && error.code !== '23505') throw new Error(error.message);
+}
+
+/**
  * A RPC (função) `ads_similares_a_termo` não existe no schema cache do
  * PostgREST — o caso mais comum é este banco ainda não ter rodado a
  * migration 011 (que cria a função) e/ou a 012. PostgREST devolve isto como
@@ -289,7 +307,7 @@ function emLotes(lista, tamanho) {
 }
 
 /**
- * Arestas do grafo: para cada par de termos (dentro de `termos`), quantos
+ * Co-ocorrências: para cada par de termos (dentro de `termos`), quantos
  * vídeos distintos os dois têm em comum, mais um peso NORMALIZADO (`jaccard`)
  * pra filtrar por afinidade em vez de frequência bruta. Busca `video_termos`
  * batelado (`termo=in.(...)`), com o mesmo `videos!inner(publicado_em)` das
@@ -309,15 +327,15 @@ function emLotes(lista, tamanho) {
  * exigir um corpus de referência (ao contrário de PMI/NPMI, que pede uma
  * frequência esperada sob independência: mais correto em tese, mas overkill
  * pro volume de dados daqui). Devolve TODOS os pares com peso >= 1; quem
- * chama decide o corte de exibição (top-K por nó, não refiltra aqui — ver
- * comentário em GrafoTermos.jsx).
+ * chama decide o corte de exibição (o Mapa de assuntos agrega por grupo e
+ * corta lá — ver lib/mapa.js; não refiltra aqui).
  */
 export async function buscarCoOcorrencias(termos, { periodoDe, periodoAte } = {}) {
   const termosUnicos = [...new Set(termos)];
   if (termosUnicos.length < 2) return [];
 
   const linhasPorLote = await Promise.all(
-    emLotes(termosUnicos, TAMANHO_LOTE_GRAFO).map(async (lote) => {
+    emLotes(termosUnicos, TAMANHO_LOTE_TERMOS).map(async (lote) => {
       let q = supabase
         .from('video_termos')
         .select('video_id,termo,videos!inner(publicado_em)')
@@ -382,15 +400,16 @@ export async function buscarCoOcorrencias(termos, { periodoDe, periodoAte } = {}
 
 /**
  * Mapa termo -> { clusterId, nome } para os termos dados (quem não estiver
- * no mapa devolvido não pertence a nenhum cluster ainda). Usado pelo grafo
- * para colorir os nós por grupo semântico.
+ * no mapa devolvido não pertence a nenhum cluster ainda). Usado pelo Mapa de
+ * assuntos para formar os grupos (quem não tem cluster cai no agrupamento
+ * por co-ocorrência, ver lib/mapa.js).
  */
 export async function buscarClustersDosTermos(termos) {
   const termosUnicos = [...new Set(termos)];
   if (termosUnicos.length === 0) return new Map();
 
   const lotes = await Promise.all(
-    emLotes(termosUnicos, TAMANHO_LOTE_GRAFO).map(async (lote) => {
+    emLotes(termosUnicos, TAMANHO_LOTE_TERMOS).map(async (lote) => {
       const { data, error } = await supabase
         .from('cluster_termos')
         .select('termo,cluster_id,clusters(nome)')
@@ -419,7 +438,7 @@ export async function buscarClustersDosTermos(termos) {
  * Linhas de `video_termos` para os termos dados, com `publicado_em` do vídeo
  * embutido (`videos!inner(...)`) — para agregar por bucket temporal do lado
  * do cliente (não dá pra fazer GROUP BY por mês/trimestre via PostgREST sem
- * RPC). Mesmo padrão de lote de `buscarCoOcorrencias` (até TAMANHO_LOTE_GRAFO
+ * RPC). Mesmo padrão de lote de `buscarCoOcorrencias` (até TAMANHO_LOTE_TERMOS
  * termos por `IN (...)`, batelado pra manter a URL curta).
  */
 export async function buscarSerieTemporalTermos({ termos, periodoDe, periodoAte }) {
@@ -427,7 +446,7 @@ export async function buscarSerieTemporalTermos({ termos, periodoDe, periodoAte 
   if (termosUnicos.length === 0) return [];
 
   const lotes = await Promise.all(
-    emLotes(termosUnicos, TAMANHO_LOTE_GRAFO).map(async (lote) => {
+    emLotes(termosUnicos, TAMANHO_LOTE_TERMOS).map(async (lote) => {
       let q = supabase
         .from('video_termos')
         .select('termo,n,ocorrencias,video_id,videos!inner(publicado_em)')

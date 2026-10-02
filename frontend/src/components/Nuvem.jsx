@@ -4,7 +4,7 @@ import {
   nsParaModo, LIMITE_NUVEM_PADRAO, ORDENACAO_PADRAO,
 } from '../lib/nuvem';
 import PainelTermo from './PainelTermo';
-import GrafoTermos from './GrafoTermos';
+import MapaAssuntos from './MapaAssuntos';
 import TendenciasView from './TendenciasView';
 
 const MODOS = [
@@ -14,7 +14,7 @@ const MODOS = [
 ];
 
 const VISUALIZACOES = [
-  { valor: 'grafo', rotulo: 'Grafo' },
+  { valor: 'mapa', rotulo: 'Mapa' },
   { valor: 'nuvem', rotulo: 'Nuvem' },
   { valor: 'tendencias', rotulo: 'Tendências' },
 ];
@@ -27,8 +27,8 @@ const TAMANHOS_FRASE = [
   { valor: 5, rotulo: '5 palavras' },
 ];
 
-// Toggle discreto de ordenação — vale para a nuvem, o grafo e a seleção dos
-// termos de Tendências (todos passam por `buscarTermos`, ver lib/nuvem.js).
+// Toggle discreto de ordenação — vale para a nuvem e a seleção dos termos de
+// Tendências (todos passam por `buscarTermos`, ver lib/nuvem.js).
 // "nº de vídeos" é o padrão (ver ORDENACAO_PADRAO): pesa quantos vídeos
 // DISTINTOS citam o termo, não quantas vezes ele aparece — sem isso um termo
 // repetido dezenas de vezes num vídeo só sobe ao topo do ranking.
@@ -152,17 +152,18 @@ function GrupoCard({ cluster, onSelecionarTermo, mobile }) {
 
 /**
  * Aba "Nuvem": termos extraídos das transcrições dos vídeos do YouTube
- * (Fase 2 — video_termos/termos_globais/clusters), navegáveis por três
- * modos (Palavras / Frases / Grupos) em três visualizações (Grafo / Nuvem /
- * Tendências, ver `visualizacao` abaixo), com filtros de período, frequência
- * mínima e busca textual. Clicar num termo abre o painel com os vídeos e
- * trechos onde ele aparece.
+ * (Fase 2 — video_termos/termos_globais/clusters), em três visualizações
+ * (Mapa de assuntos / Nuvem / Tendências, ver `visualizacao` abaixo), com
+ * filtros de período, frequência mínima e busca textual. Nuvem e Tendências
+ * ainda têm os modos Palavras / Frases / Grupos; o Mapa usa palavras e frases
+ * juntas (o agrupamento é quem organiza). Clicar num termo abre o painel com
+ * os vídeos e trechos onde ele aparece.
  */
 export default function Nuvem() {
   const mobile = useMobile();
-  // Grafo é o padrão (decisão de produto: navegação por conexões antes da
-  // nuvem de spans) — a nuvem continua disponível como modo alternativo.
-  const [visualizacao, setVisualizacao] = useState('grafo');
+  // Mapa de assuntos é o padrão (decisão de produto: o assunto antes da
+  // palavra) — a nuvem de spans e Tendências continuam como alternativas.
+  const [visualizacao, setVisualizacao] = useState('mapa');
   const [modo, setModo] = useState('palavras');
   const [tamanhoFrase, setTamanhoFrase] = useState('todas');
   const [buscaDigitada, setBuscaDigitada] = useState('');
@@ -178,16 +179,6 @@ export default function Nuvem() {
   const [carregando, setCarregando] = useState(true);
   const [erro, setErro] = useState(null);
   const [selecionado, setSelecionado] = useState(null); // { termo, n } | null
-  // Toggle "mostrar vídeos" do Grafo — mora aqui (e não dentro de
-  // GrafoTermos) porque o controle em si é renderizado pelo PainelTermo (ver
-  // comentário em PainelTermo.jsx), que é irmão do grafo, não filho dele.
-  const [mostrarVideosGrafo, setMostrarVideosGrafo] = useState(false);
-
-  /** Troca (ou limpa) o termo selecionado; limpar também desliga o toggle de vídeos. */
-  function selecionarTermo(t) {
-    setSelecionado(t);
-    if (!t) setMostrarVideosGrafo(false);
-  }
   // Mesmo padrão da Galeria: em telas estreitas os filtros ficam atrás de um
   // botão "Filtros" (a barra reaproveita a classe .barra-filtros, que já vem
   // escondida em mobile por padrão — sem este estado ela ficaria inacessível).
@@ -221,7 +212,7 @@ export default function Nuvem() {
 
   useEffect(() => {
     // Preguiçoso: só busca os dados da nuvem de spans quando ela está de
-    // fato em tela — no modo padrão (Grafo), GrafoTermos busca os próprios
+    // fato em tela — no modo padrão (Mapa), MapaAssuntos busca os próprios
     // dados, e duplicar a consulta aqui seria desperdício.
     if (visualizacao !== 'nuvem' || temAlgumTermo !== true) return undefined;
     let cancelado = false;
@@ -266,11 +257,12 @@ export default function Nuvem() {
   const temFiltroAtivo = Boolean(busca || freqMin || periodoDe || periodoAte);
   const qtdFiltrosAtivos = [busca, freqMin, periodoDe, periodoAte].filter(Boolean).length;
   const listaAtual = modo === 'grupos' ? clusters : termos;
-  // No Grafo, "Grupos" não busca clusters como cards (o grafo sempre lida
-  // com termos, coloridos por cluster) — os rótulos/campos de filtro
-  // "de grupo" só fazem sentido quando a nuvem de spans está de fato
-  // renderizando cards de cluster.
+  // Os rótulos/campos de filtro "de grupo" só fazem sentido quando a nuvem
+  // de spans está de fato renderizando cards de cluster.
   const modoClusterUI = modo === 'grupos' && visualizacao === 'nuvem';
+  // O Mapa não tem modo (palavras + frases juntas, agrupadas por assunto) nem
+  // ordenação (ranking fixo por nº de vídeos) — esses controles somem nele.
+  const emMapa = visualizacao === 'mapa';
 
   if (temAlgumTermo === false) {
     return (
@@ -299,6 +291,7 @@ export default function Nuvem() {
           ))}
         </div>
 
+        {!emMapa && (
         <div className="modo-busca" role="group" aria-label="Modo de visualização">
           {MODOS.map((m) => (
             <button
@@ -312,6 +305,7 @@ export default function Nuvem() {
             </button>
           ))}
         </div>
+        )}
       </div>
 
       {/* Só aparece em telas estreitas (CSS, mesma regra da Galeria): abre/fecha
@@ -326,7 +320,7 @@ export default function Nuvem() {
       </button>
 
       <div className={filtrosAbertos ? 'barra-filtros barra-filtros-nuvem aberta' : 'barra-filtros barra-filtros-nuvem'}>
-        {modo === 'frases' && (
+        {modo === 'frases' && !emMapa && (
           <label className="filtro">
             <span>Tamanho da frase</span>
             <select
@@ -380,7 +374,7 @@ export default function Nuvem() {
         {/* Ordena por nº de vídeos (padrão) ou por ocorrências brutas — não
             se aplica à listagem de GRUPOS (cards de cluster, ordenados por
             tamanho do grupo), só a termos individuais. */}
-        {!modoClusterUI && (
+        {!modoClusterUI && !emMapa && (
           <div className="filtro">
             <span>Ordenar por</span>
             <div className="modo-busca" role="group" aria-label="Ordenar termos por">
@@ -408,30 +402,26 @@ export default function Nuvem() {
 
       {temAlgumTermo === null ? (
         // Ainda checando se há QUALQUER termo no acervo — sem esperar por
-        // isso, o Grafo já dispararia sua própria busca (que devolveria
+        // isso, o Mapa já dispararia sua própria busca (que devolveria
         // vazio do mesmo jeito) e piscaria "Nenhum termo nesta visão ainda"
         // por um instante antes da explicação melhor acima assumir.
         <p className="estado-vazio">Carregando…</p>
-      ) : visualizacao === 'grafo' ? (
-        // Grafo + painel do termo lado a lado (dock), não um modal por cima —
-        // ver comentário de `.grafo-com-painel`/`.painel-termo-dock` em
-        // styles.css e o prop `modo="dock"` em PainelTermo.jsx: o grafo
+      ) : emMapa ? (
+        // Mapa + painel do termo lado a lado (dock), não um modal por cima —
+        // ver comentário de `.mapa-com-painel`/`.painel-termo-dock` em
+        // styles.css e o prop `modo="dock"` em PainelTermo.jsx: o mapa
         // continua visível e clicável com o painel aberto, pra dar pra
-        // navegar entre termos vizinhos sem fechar nada primeiro.
-        <div className="grafo-com-painel">
-          <div className="grafo-area-principal">
-            <GrafoTermos
-              modo={modo}
-              tamanhoFrase={tamanhoFrase}
+        // navegar entre termos do mesmo assunto sem fechar nada primeiro.
+        <div className="mapa-com-painel">
+          <div className="mapa-area-principal">
+            <MapaAssuntos
               busca={busca}
               freqMin={freqMin}
               periodoDe={periodoDe}
               periodoAte={periodoAte}
-              ordenarPor={ordenarPor}
               mobile={mobile}
               selecionado={selecionado}
-              onSelecionar={selecionarTermo}
-              mostrarVideos={mostrarVideosGrafo}
+              onSelecionar={setSelecionado}
             />
           </div>
           {selecionado && (
@@ -441,10 +431,7 @@ export default function Nuvem() {
               n={selecionado.n}
               periodoDe={periodoDe}
               periodoAte={periodoAte}
-              onFechar={() => selecionarTermo(null)}
-              mostrarToggleVideos
-              videosNoGrafo={mostrarVideosGrafo}
-              onAlternarVideosNoGrafo={setMostrarVideosGrafo}
+              onFechar={() => setSelecionado(null)}
             />
           )}
         </div>
@@ -459,7 +446,7 @@ export default function Nuvem() {
           ordenarPor={ordenarPor}
           mobile={mobile}
           selecionado={selecionado}
-          onSelecionar={selecionarTermo}
+          onSelecionar={setSelecionado}
         />
       ) : (
         <>
@@ -493,16 +480,16 @@ export default function Nuvem() {
       )}
 
       {/* Nuvem de spans e Tendências continuam com o painel em modal (overlay
-          padrão): não há um "grafo" ao lado pra preservar visível ali, então
-          o overlay cheio não tem a desvantagem que tinha no Grafo. O caso do
-          Grafo é tratado acima, inline (modo="dock"), não aqui. */}
-      {selecionado && visualizacao !== 'grafo' && (
+          padrão): não há um quadro ao lado pra preservar visível ali, então
+          o overlay cheio não tem a desvantagem que tinha no Mapa. O caso do
+          Mapa é tratado acima, inline (modo="dock"), não aqui. */}
+      {selecionado && !emMapa && (
         <PainelTermo
           termo={selecionado.termo}
           n={selecionado.n}
           periodoDe={periodoDe}
           periodoAte={periodoAte}
-          onFechar={() => selecionarTermo(null)}
+          onFechar={() => setSelecionado(null)}
         />
       )}
     </div>

@@ -80,12 +80,12 @@ function ItemTendencia({ item, split, mobile, selecionado, onSelecionar }) {
  * Aba "Nuvem" → visualização "Tendências" (Fase 3c): quais termos/assuntos
  * estão em alta ou em queda ao longo do tempo de publicação dos vídeos — o
  * que o canal passou a falar mais, e o que abandonou. Reaproveita a mesma
- * camada de dados da nuvem/grafo (`lib/nuvem.js`, termos do modo/filtros
+ * camada de dados da nuvem (`lib/nuvem.js`, termos do modo/filtros
  * atuais via `buscarTermos`), busca a série temporal desses termos e a
  * agrega/classifica com `lib/tendencias.js` (lógica pura, sem I/O). Clicar
- * num termo abre o mesmo `PainelTermo` do Grafo/Nuvem — `selecionado`/
+ * num termo abre o mesmo `PainelTermo` do Mapa/Nuvem — `selecionado`/
  * `onSelecionar` são controlados pelo pai (Nuvem.jsx), mesmo contrato do
- * GrafoTermos.
+ * MapaAssuntos.
  */
 export default function TendenciasView({
   modo, tamanhoFrase, busca, freqMin, periodoDe, periodoAte, ordenarPor, mobile, selecionado, onSelecionar,

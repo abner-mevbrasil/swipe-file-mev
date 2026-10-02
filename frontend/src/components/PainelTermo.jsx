@@ -213,23 +213,16 @@ function AdsParecidos({ termo, selecionado, onSelecionar }) {
  * Painel (overlay) do termo clicado: lista os vídeos onde ele aparece,
  * ordenados pela contagem no vídeo; cada vídeo expande para os trechos com
  * timestamp que contêm o termo.
- *
- * `mostrarToggleVideos`/`videosNoGrafo`/`onAlternarVideosNoGrafo` só vêm
- * preenchidos quando o painel foi aberto a partir do Grafo — o toggle liga
- * aqui dentro (e não nos controles do grafo, atrás do canvas) porque este
- * overlay é `position: fixed; inset: 0` e bloqueia clique em qualquer coisa
- * por trás dele enquanto está aberto.
  */
 export default function PainelTermo({
   termo, n, periodoDe, periodoAte, onFechar,
-  mostrarToggleVideos = false, videosNoGrafo = false, onAlternarVideosNoGrafo,
   // 'overlay' (padrão, usado pela Nuvem de spans e por Tendências): modal
   // centralizado com fundo escurecido, cobrindo a tela toda. 'dock' (usado
-  // pelo Grafo, ver Nuvem.jsx): sem escurecer nada por trás — o próprio pai
-  // posiciona este componente ao lado do grafo (desktop) ou como bottom-sheet
-  // (mobile, via CSS) — o grafo continua visível e interativo atrás/ao lado
-  // dele (achado do dono do produto: o overlay cheio tornava impossível ver
-  // as ligações do termo enquanto o painel estava aberto).
+  // pelo Mapa de assuntos, ver Nuvem.jsx): sem escurecer nada por trás — o
+  // próprio pai posiciona este componente ao lado do mapa (desktop) ou como
+  // bottom-sheet (mobile, via CSS) — o mapa continua visível e interativo
+  // atrás/ao lado dele (achado do dono do produto: o overlay cheio tornava
+  // impossível ver o assunto do termo enquanto o painel estava aberto).
   modo = 'overlay',
 }) {
   const [videos, setVideos] = useState([]);
@@ -285,17 +278,6 @@ export default function PainelTermo({
       <button className="modal-fechar" onClick={onFechar} aria-label="Fechar">×</button>
       <h2 className="painel-termo-titulo">“{termo}”</h2>
 
-      {mostrarToggleVideos && (
-        <label className={videosNoGrafo ? 'grafo-toggle-videos ativo' : 'grafo-toggle-videos'}>
-          <input
-            type="checkbox"
-            checked={videosNoGrafo}
-            onChange={(e) => onAlternarVideosNoGrafo(e.target.checked)}
-          />
-          Mostrar estes vídeos como nós no grafo
-        </label>
-      )}
-
       {/* "Anúncios parecidos" ANTES da lista de vídeos (achado de revisão:
           com um termo frequente citado em até 200 vídeos, a seção ficava
           enterrada sob ~9.400px de scroll) — é a seção mais buscada a
@@ -336,8 +318,8 @@ export default function PainelTermo({
   );
 
   if (modo === 'dock') {
-    // Sem backdrop escuro cobrindo o grafo: no desktop o painel fica ao lado
-    // (CSS, ver .painel-termo-dock em styles.css), interativo junto do grafo;
+    // Sem backdrop escuro cobrindo o mapa: no desktop o painel fica ao lado
+    // (CSS, ver .painel-termo-dock em styles.css), interativo junto do mapa;
     // no mobile vira bottom-sheet com um scrim próprio (só visível abaixo do
     // breakpoint de 860px) — clicar nele fecha o painel, igual ao "clique no
     // fundo" do modo overlay.
